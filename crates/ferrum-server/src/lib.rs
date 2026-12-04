@@ -1,0 +1,64 @@
+#![forbid(unsafe_code)]
+
+pub mod middleware;
+pub mod routes;
+pub mod seed;
+pub mod state;
+pub mod ws;
+
+use axum::Router;
+use axum::middleware as axum_mw;
+use axum::routing::{get, post};
+use tower_http::trace::TraceLayer;
+
+use crate::state::AppState;
+
+pub fn build_router(state: AppState) -> Router {
+    Router::new()
+        // Static assets (embedded, zero CDN)
+        .route("/static/css/app.css", get(routes::static_css))
+        .route("/static/js/app.js", get(routes::static_js))
+        // Operational
+        .route("/healthz", get(routes::healthz))
+        .route("/readyz", get(routes::readyz))
+        .route("/metrics", get(routes::metrics))
+        // SSR UI
+        .route("/", get(routes::index_redirect))
+        .route("/login", get(routes::login_page).post(routes::login_submit))
+        .route("/logout", post(routes::logout_submit))
+        .route(
+            "/tickets",
+            get(routes::tickets_page).post(routes::tickets_create_form),
+        )
+        .route("/tickets/{id}", get(routes::ticket_detail_page))
+        .route("/tickets/{id}/status", post(routes::ticket_status_form))
+        .route(
+            "/tickets/{id}/followups",
+            post(routes::ticket_followup_form),
+        )
+        .route("/admin/audit", get(routes::audit_page))
+        // REST JSON API
+        .route("/api/v1/auth/login", post(routes::api_login))
+        .route(
+            "/api/v1/tickets",
+            get(routes::api_list_tickets).post(routes::api_create_ticket),
+        )
+        .route(
+            "/api/v1/tickets/{id}",
+            get(routes::api_get_ticket).patch(routes::api_patch_ticket),
+        )
+        .route(
+            "/api/v1/tickets/{id}/followups",
+            get(routes::api_list_followups).post(routes::api_create_followup),
+        )
+        .route("/api/v1/entities", get(routes::api_list_entities))
+        .route("/api/v1/audit/verify", get(routes::api_verify_audit))
+        // Live WebSocket
+        .route("/ws", get(ws::ws_handler))
+        .layer(axum_mw::from_fn_with_state(
+            state.clone(),
+            middleware::security_headers,
+        ))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}

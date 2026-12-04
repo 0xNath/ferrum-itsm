@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Ticket Queue - Ferrum ITSM{% endblock %}
+{% block content %}
+<div data-ws-room="tickets">
+  <div class="kpi-row">
+    <div class="kpi">
+      <div class="kpi-label">Signed in as</div>
+      <div class="kpi-value">{{ username }}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Visible Tickets</div>
+      <div class="kpi-value">{{ tickets.len() }}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Live Bus</div>
+      <div class="presence-bar" id="live-presence">Connecting...</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">Create Ticket</h2>
+    <form method="post" action="/tickets">
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label" for="entity_id">Entity</label>
+          <select class="form-control" id="entity_id" name="entity_id" required>
+            {% for entity in entities %}
+            <option value="{{ entity.id }}">{{ entity.name }} ({{ entity.path }})</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="kind">Kind</label>
+          <select class="form-control" id="kind" name="kind">
+            <option value="Incident">Incident</option>
+            <option value="Request">Request</option>
+            <option value="Change">Change</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="impact">Impact</label>
+          <select class="form-control" id="impact" name="impact">
+            <option value="Low">Low</option>
+            <option value="Medium" selected>Medium</option>
+            <option value="High">High</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="urgency">Urgency</label>
+          <select class="form-control" id="urgency" name="urgency">
+            <option value="Low">Low</option>
+            <option value="Medium" selected>Medium</option>
+            <option value="High">High</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="title">Title</label>
+        <input class="form-control" id="title" name="title" type="text" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="description">Description</label>
+        <textarea class="form-control" id="description" name="description" rows="3"></textarea>
+      </div>
+      <button class="btn btn-primary" type="submit">Open Ticket</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">Ticket Queue</h2>
+    <ul id="live-events"></ul>
+    <table class="table">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Title</th>
+          <th>Entity</th>
+          <th>Kind</th>
+          <th>Priority</th>
+          <th>Status</th>
+          <th>TTR SLA</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in tickets %}
+        <tr>
+          <td class="mono">#{{ row.number }}</td>
+          <td><a href="/tickets/{{ row.id }}">{{ row.title }}</a></td>
+          <td class="mono">{{ row.entity_path }}</td>
+          <td>{{ row.kind }}</td>
+          <td><span class="badge">{{ row.priority }}</span></td>
+          <td><span class="badge">{{ row.status }}</span></td>
+          <td><span class="badge">{{ row.ttr_sla }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

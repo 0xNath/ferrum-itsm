@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Ticket #{{ ticket.number }} - Ferrum ITSM{% endblock %}
+{% block content %}
+<div data-ws-room="ticket:{{ ticket.id }}">
+  <div class="card">
+    <h1 class="card-title">#{{ ticket.number }} - {{ ticket.title }}</h1>
+    <div class="presence-bar" id="live-presence">Connecting...</div>
+    <p>{{ ticket.description }}</p>
+    <p class="mono">
+      Entity: {{ ticket.entity_path }} |
+      Kind: {{ ticket.kind }} |
+      Priority: {{ ticket.priority }} |
+      Status: {{ ticket.status }} |
+      TTO SLA: {{ tto_sla }} |
+      TTR SLA: {{ ttr_sla }}
+    </p>
+    <form method="post" action="/tickets/{{ ticket.id }}/status">
+      <div class="form-group">
+        <label class="form-label" for="status">Transition Status</label>
+        <select class="form-control" id="status" name="status">
+          <option value="New">New</option>
+          <option value="Assigned">Assigned</option>
+          <option value="InProgress">InProgress</option>
+          <option value="Pending">Pending</option>
+          <option value="Resolved">Resolved</option>
+          <option value="Closed">Closed</option>
+        </select>
+      </div>
+      <button class="btn btn-primary" type="submit">Update Status</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">Live Timeline</h2>
+    <ul id="live-events"></ul>
+    {% for f in followups %}
+    <div class="followup {% if f.is_private %}followup-private{% endif %}">
+      <div class="followup-meta">
+        <strong>{{ f.author_name }}</strong> at {{ f.created_at }}
+        {% if f.is_private %}
+        <span class="badge badge-private">Private</span>
+        {% endif %}
+      </div>
+      <div>{{ f.body }}</div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">Add Followup</h2>
+    <form method="post" action="/tickets/{{ ticket.id }}/followups">
+      <div class="form-group">
+        <label class="form-label" for="body">Message</label>
+        <textarea class="form-control" id="body" name="body" rows="3" required></textarea>
+      </div>
+      {% if can_read_private %}
+      <div class="form-group">
+        <label>
+          <input type="checkbox" name="is_private" value="true">
+          Private internal technician note
+        </label>
+      </div>
+      {% endif %}
+      <button class="btn btn-primary" type="submit">Post Followup</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

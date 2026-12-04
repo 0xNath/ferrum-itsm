@@ -1,0 +1,51 @@
+[server]
+bind = "127.0.0.1:8080"
+# Set to true behind a TLS-terminating reverse proxy (nginx/Caddy/HAProxy)
+cookie_secure = false
+
+[database]
+# Single-binary SQLite mode:
+url = "sqlite:///var/lib/ferrum-itsm/ferrum-itsm.db?mode=rwc"
+# Production PostgreSQL mode:
+# url = "postgres://ferrum:changeme@127.0.0.1:5432/ferrum_itsm"
+max_connections = 10
+
+[event_bus]
+# "memory" (single-node default), "valkey", or "nats"
+backend = "memory"
+capacity = 512
+
+[auth]
+session_ttl_hours = 12
+
+# [auth.oidc]
+# enabled = true
+# issuer_url = "https://idp.example.org/realms/corp"
+# client_id = "ferrum-itsm"
+# redirect_uri = "https://itsm.example.org/auth/oidc/callback"
+
+# [auth.ldap]
+# enabled = true
+# url = "ldaps://ldap.example.org:636"
+# base_dn = "dc=example,dc=org"
+# require_tls = true
+
+[modules]
+tickets = true
+webhooks = true
+cmdb = false
+workflows = false
+knowledge_base = false
+sovereign_ai = false
+
+[security]
+# Override in production with FERRUM_SESSION_SECRET (>= 32 random chars)
+session_secret = "change-this-to-a-long-random-secret-in-production"
+allow_private_webhooks_dev = false
+
+# [[webhooks]]
+# name = "chatops"
+# url = "https://hooks.example.org/ferrum"
+# secret = "webhook-hmac-signing-secret"
+# events = ["ticket.created", "ticket.updated"]
+# max_retries = 3

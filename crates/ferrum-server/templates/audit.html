@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Entities & Audit Chain - Ferrum ITSM{% endblock %}
+{% block content %}
+<div class="card">
+  <h1 class="card-title">Audit Hash Chain Integrity</h1>
+  {% if chain_valid %}
+  <div class="alert alert-success">SHA-256 hash chain verified: {{ entries.len() }} entries intact.</div>
+  {% else %}
+  <div class="alert alert-danger">Hash chain verification failed: {{ chain_error }}</div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2 class="card-title">Entity Hierarchy (Materialized Paths)</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Slug</th>
+        <th>Materialized Path</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for e in entities %}
+      <tr>
+        <td>{{ e.name }}</td>
+        <td class="mono">{{ e.slug }}</td>
+        <td class="mono">{{ e.path }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2 class="card-title">Audit Trail</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Seq</th>
+        <th>Entity</th>
+        <th>Action</th>
+        <th>Target</th>
+        <th>Hash (prefix)</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for entry in entries %}
+      <tr>
+        <td class="mono">{{ entry.seq }}</td>
+        <td class="mono">{{ entry.entity_path }}</td>
+        <td>{{ entry.action }}</td>
+        <td class="mono">{{ entry.target_type }}:{{ entry.target_id }}</td>
+        <td class="mono">{{ entry.entry_hash }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  sqlite-and-lint:
+    name: Format, Clippy, SQLite & CSP Checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy (-D warnings)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit and integration tests (SQLite)
+        run: cargo test
+
+      - name: Validate packaging script syntax
+        run: bash -n deploy/build-deb.sh
+
+      - name: Strict CSP & XSS static check
+        run: |
+          if grep -rnE '<script[^>]*>[^<]|<style|[[:space:]]on[a-z]+=|innerHTML' crates/ferrum-server/templates crates/ferrum-server/static/js; then
+            echo "CSP violation detected in templates or JS!"
+            exit 1
+          fi
+          echo "CSP check passed (0 violations)"
+
+  postgres:
+    name: PostgreSQL 16 Integration Tests
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ferrum
+          POSTGRES_PASSWORD: ferrum_ci_password
+          POSTGRES_DB: ferrum_itsm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ferrum -d ferrum_itsm"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Run PostgreSQL 16 integration tests
+        env:
+          DATABASE_URL: postgres://ferrum:ferrum_ci_password@127.0.0.1:5432/ferrum_itsm
+        run: cargo test -p ferrum-db --test postgres_store -- --nocapture
