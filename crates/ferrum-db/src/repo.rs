@@ -69,6 +69,126 @@ pub struct FollowupRecord {
     pub created_at: DateTime<Utc>,
 }
 
+/// Quick views of the technician console.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QuickView {
+    #[default]
+    All,
+    /// Tickets requested by or assigned to the viewer.
+    Mine,
+    Unassigned,
+    /// Open tickets whose TTR SLA is at risk or breached (final filter in the service,
+    /// which owns the SLA policy; the repository only narrows to open tickets).
+    SlaRisk,
+}
+
+impl QuickView {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Mine => "mine",
+            Self::Unassigned => "unassigned",
+            Self::SlaRisk => "sla_risk",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "" | "all" => Some(Self::All),
+            "mine" => Some(Self::Mine),
+            "unassigned" => Some(Self::Unassigned),
+            "sla_risk" => Some(Self::SlaRisk),
+            _ => None,
+        }
+    }
+}
+
+/// An entity subtree (or single entity) a viewer may read tickets in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityScope {
+    pub path: String,
+    pub recursive: bool,
+}
+
+/// Search criteria. `scopes` is the ACL: an empty list matches nothing (deny by
+/// default); callers derive it from their `AuthorizedContext`.
+#[derive(Debug, Clone, Default)]
+pub struct TicketSearchFilter {
+    pub q: Option<String>,
+    pub status: Option<String>,
+    pub priority: Option<String>,
+    pub kind: Option<String>,
+    pub quick_view: QuickView,
+    pub viewer_id: Option<Uuid>,
+    /// Restrict to tickets opened by this user (self-service portal).
+    pub requester_id: Option<Uuid>,
+    pub scopes: Vec<EntityScope>,
+    pub limit: Option<i64>,
+}
+
+/// Lower-cased alphanumeric tokens of a user query. Everything else is dropped,
+/// which keeps the generated FTS5 / tsquery expressions injection-free.
+pub fn search_tokens(q: &str) -> Vec<String> {
+    q.split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Terminal statuses excluded by the `SlaRisk` view.
+pub const TERMINAL_STATUSES: [&str; 2] = ["Resolved", "Closed"];
+
+/// Provider key and subject of an external identity plus the grants it resolved to.
+#[derive(Debug, Clone)]
+pub struct OidcAssignmentInput {
+    pub entity_path: String,
+    pub role_name: String,
+    pub recursive: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct OidcUserUpsert {
+    /// Issuer URL.
+    pub provider: String,
+    /// The `sub` claim.
+    pub subject: String,
+    pub username_hint: String,
+    pub display_name: String,
+    pub email: String,
+    pub assignments: Vec<OidcAssignmentInput>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OidcUpsertOutcome {
+    pub user: UserRecord,
+    pub created: bool,
+    pub assignments_changed: bool,
+    pub applied: Vec<OidcAssignmentInput>,
+    /// Human-readable reasons for grants that could not be applied (unknown entity/role).
+    pub skipped: Vec<String>,
+}
+
+/// Marker stored in `password_hash` for SSO-only users (not a valid PHC string, so
+/// local password login always fails for them).
+pub const SSO_PASSWORD_MARKER: &str = "!sso";
+
+pub fn sanitize_username(hint: &str) -> String {
+    let mut out = String::new();
+    for c in hint.trim().to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@') {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() {
+        "sso-user".into()
+    } else {
+        out
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NewAuditEntry {
     pub actor_id: Option<Uuid>,
@@ -104,6 +224,9 @@ pub trait UserRepo: Send + Sync {
         recursive: bool,
     ) -> Result<(), DbError>;
     async fn list_role_assignments(&self, user_id: Uuid) -> Result<Vec<RoleAssignment>, DbError>;
+    /// JIT-provisions the user on first SSO login and re-synchronises its SSO-managed
+    /// role assignments on every login (locally assigned roles are left untouched).
+    async fn upsert_oidc_user(&self, input: &OidcUserUpsert) -> Result<OidcUpsertOutcome, DbError>;
 }
 
 #[async_trait]
@@ -114,6 +237,12 @@ pub trait TicketRepo: Send + Sync {
     async fn update_ticket(&self, ticket: &TicketRecord) -> Result<(), DbError>;
     async fn add_followup(&self, followup: &FollowupRecord) -> Result<(), DbError>;
     async fn list_followups(&self, ticket_id: Uuid) -> Result<Vec<FollowupRecord>, DbError>;
+    /// Full-text + filtered search restricted to `filter.scopes`. Only titles,
+    /// descriptions and PUBLIC followups are indexed.
+    async fn search_tickets(
+        &self,
+        filter: &TicketSearchFilter,
+    ) -> Result<Vec<TicketRecord>, DbError>;
 }
 
 #[async_trait]

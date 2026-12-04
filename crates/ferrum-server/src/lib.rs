@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod middleware;
+pub mod oidc;
 pub mod routes;
 pub mod seed;
 pub mod state;
@@ -26,10 +27,23 @@ pub fn build_router(state: AppState) -> Router {
         .route("/", get(routes::index_redirect))
         .route("/login", get(routes::login_page).post(routes::login_submit))
         .route("/logout", post(routes::logout_submit))
+        // OIDC Authorization Code + PKCE
+        .route("/auth/oidc/login", get(oidc::oidc_login))
+        .route("/auth/oidc/callback", get(oidc::oidc_callback))
+        // Self-service portal
+        .route(
+            "/portal",
+            get(routes::portal_page).post(routes::portal_create),
+        )
+        .route("/portal/cards", get(routes::portal_cards))
+        .route("/portal/tickets/{id}", get(routes::portal_ticket_page))
+        .route("/portal/tickets/{id}/reply", post(routes::portal_reply))
+        // Technician console
         .route(
             "/tickets",
             get(routes::tickets_page).post(routes::tickets_create_form),
         )
+        .route("/tickets/rows", get(routes::tickets_rows))
         .route("/tickets/{id}", get(routes::ticket_detail_page))
         .route("/tickets/{id}/status", post(routes::ticket_status_form))
         .route(

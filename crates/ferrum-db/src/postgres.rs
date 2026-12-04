@@ -1,15 +1,18 @@
 #![forbid(unsafe_code)]
 
 use async_trait::async_trait;
+use chrono::Utc;
 use ferrum_core::audit::{GENESIS_HASH, HashChain};
 use ferrum_core::{AuditEntry, Entity, EntityPath, Role, RoleAssignment};
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use uuid::Uuid;
 
 use crate::repo::{
-    AuditRepo, DbError, EntityRepo, FollowupRecord, NewAuditEntry, TicketRecord, TicketRepo,
-    UserRecord, UserRepo, parse_permissions_json, serialize_permissions_json,
+    AuditRepo, DbError, EntityRepo, FollowupRecord, NewAuditEntry, OidcAssignmentInput,
+    OidcUpsertOutcome, OidcUserUpsert, QuickView, SSO_PASSWORD_MARKER, TERMINAL_STATUSES,
+    TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo, parse_permissions_json,
+    sanitize_username, search_tokens, serialize_permissions_json,
 };
 
 static POSTGRES_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/postgres");
@@ -104,6 +107,154 @@ fn row_to_entity(row: sqlx::postgres::PgRow) -> Result<Entity, DbError> {
 
 #[async_trait]
 impl UserRepo for PostgresStore {
+    async fn upsert_oidc_user(&self, input: &OidcUserUpsert) -> Result<OidcUpsertOutcome, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let now = Utc::now();
+
+        let existing: Option<Uuid> = sqlx::query_scalar(
+            "SELECT user_id FROM user_identities WHERE provider = $1 AND subject = $2",
+        )
+        .bind(&input.provider)
+        .bind(&input.subject)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let (user_id, created) = if let Some(user_id) = existing {
+            sqlx::query("UPDATE users SET display_name = $2, email = $3 WHERE id = $1")
+                .bind(user_id)
+                .bind(&input.display_name)
+                .bind(&input.email)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "UPDATE user_identities SET last_login_at = $3 WHERE provider = $1 AND subject = $2",
+            )
+            .bind(&input.provider)
+            .bind(&input.subject)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+            (user_id, false)
+        } else {
+            let base = sanitize_username(&input.username_hint);
+            let mut username = base.clone();
+            while sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE username = $1")
+                .bind(&username)
+                .fetch_one(&mut *tx)
+                .await?
+                > 0
+            {
+                username = format!("{base}-{}", &Uuid::new_v4().simple().to_string()[..6]);
+            }
+            let user_id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO users (id, username, display_name, email, password_hash, active, created_at)
+                 VALUES ($1, $2, $3, $4, $5, TRUE, $6)",
+            )
+            .bind(user_id)
+            .bind(&username)
+            .bind(&input.display_name)
+            .bind(&input.email)
+            .bind(SSO_PASSWORD_MARKER)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO user_identities (provider, subject, user_id, created_at, last_login_at)
+                 VALUES ($1, $2, $3, $4, $4)",
+            )
+            .bind(&input.provider)
+            .bind(&input.subject)
+            .bind(user_id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+            (user_id, true)
+        };
+
+        let mut desired: Vec<(Uuid, Uuid, bool, OidcAssignmentInput)> = Vec::new();
+        let mut skipped = Vec::new();
+        for a in &input.assignments {
+            let entity: Option<Uuid> =
+                sqlx::query_scalar("SELECT id FROM entities WHERE path = $1")
+                    .bind(&a.entity_path)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let role: Option<Uuid> = sqlx::query_scalar("SELECT id FROM roles WHERE name = $1")
+                .bind(&a.role_name)
+                .fetch_optional(&mut *tx)
+                .await?;
+            match (entity, role) {
+                (Some(e), Some(r)) => desired.push((e, r, a.recursive, a.clone())),
+                (None, _) => skipped.push(format!("unknown entity '{}'", a.entity_path)),
+                (_, None) => skipped.push(format!("unknown role '{}'", a.role_name)),
+            }
+        }
+
+        let current_rows = sqlx::query(
+            "SELECT entity_id, role_id, recursive FROM role_assignments
+             WHERE user_id = $1 AND source = 'oidc'",
+        )
+        .bind(user_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut current: Vec<(Uuid, Uuid, bool)> = Vec::new();
+        for r in current_rows {
+            current.push((
+                r.try_get("entity_id")?,
+                r.try_get("role_id")?,
+                r.try_get("recursive")?,
+            ));
+        }
+        current.sort();
+        let mut wanted: Vec<(Uuid, Uuid, bool)> = desired
+            .iter()
+            .map(|(e, r, rec, _)| (*e, *r, *rec))
+            .collect();
+        wanted.sort();
+        wanted.dedup();
+        let assignments_changed = current != wanted;
+
+        if assignments_changed {
+            sqlx::query("DELETE FROM role_assignments WHERE user_id = $1 AND source = 'oidc'")
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await?;
+            for (e, r, rec, _) in &desired {
+                sqlx::query(
+                    "INSERT INTO role_assignments (id, user_id, entity_id, recursive, role_id, source)
+                     VALUES ($1, $2, $3, $4, $5, 'oidc')
+                     ON CONFLICT (user_id, entity_id, role_id) DO NOTHING",
+                )
+                .bind(Uuid::new_v4())
+                .bind(user_id)
+                .bind(e)
+                .bind(rec)
+                .bind(r)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+
+        let row = sqlx::query(
+            "SELECT id, username, display_name, email, password_hash, active, created_at
+             FROM users WHERE id = $1",
+        )
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let user = row_to_user(row)?;
+        tx.commit().await?;
+
+        Ok(OidcUpsertOutcome {
+            user,
+            created,
+            assignments_changed,
+            applied: desired.into_iter().map(|d| d.3).collect(),
+            skipped,
+        })
+    }
+
     async fn create_user(&self, user: &UserRecord) -> Result<(), DbError> {
         sqlx::query(
             "INSERT INTO users (id, username, display_name, email, password_hash, active, created_at)
@@ -248,6 +399,78 @@ fn row_to_user(row: sqlx::postgres::PgRow) -> Result<UserRecord, DbError> {
 
 #[async_trait]
 impl TicketRepo for PostgresStore {
+    async fn search_tickets(&self, f: &TicketSearchFilter) -> Result<Vec<TicketRecord>, DbError> {
+        if f.scopes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new("SELECT t.* FROM tickets t WHERE (");
+        for (i, scope) in f.scopes.iter().enumerate() {
+            if i > 0 {
+                qb.push(" OR ");
+            }
+            if scope.recursive {
+                qb.push("left(t.entity_path, ")
+                    .push_bind(scope.path.len() as i32)
+                    .push(") = ")
+                    .push_bind(scope.path.clone());
+            } else {
+                qb.push("t.entity_path = ").push_bind(scope.path.clone());
+            }
+        }
+        qb.push(")");
+
+        if let Some(q) = f.q.as_deref().filter(|q| !q.trim().is_empty()) {
+            let tokens = search_tokens(q);
+            if tokens.is_empty() {
+                return Ok(Vec::new());
+            }
+            let expr = tokens
+                .iter()
+                .map(|t| format!("{t}:*"))
+                .collect::<Vec<_>>()
+                .join(" & ");
+            qb.push(" AND t.id IN (SELECT ticket_id FROM ticket_search WHERE doc @@ to_tsquery('simple', ")
+                .push_bind(expr)
+                .push("))");
+        }
+        if let Some(v) = &f.status {
+            qb.push(" AND t.status = ").push_bind(v.clone());
+        }
+        if let Some(v) = &f.priority {
+            qb.push(" AND t.priority = ").push_bind(v.clone());
+        }
+        if let Some(v) = &f.kind {
+            qb.push(" AND t.kind = ").push_bind(v.clone());
+        }
+        if let Some(v) = f.requester_id {
+            qb.push(" AND t.requester_id = ").push_bind(v);
+        }
+        match f.quick_view {
+            QuickView::All => {}
+            QuickView::Mine => {
+                let Some(viewer) = f.viewer_id else {
+                    return Ok(Vec::new());
+                };
+                qb.push(" AND (t.requester_id = ")
+                    .push_bind(viewer)
+                    .push(" OR t.assignee_id = ")
+                    .push_bind(viewer)
+                    .push(")");
+            }
+            QuickView::Unassigned => {
+                qb.push(" AND t.assignee_id IS NULL");
+                push_open_only(&mut qb);
+            }
+            QuickView::SlaRisk => push_open_only(&mut qb),
+        }
+        qb.push(" ORDER BY t.number DESC");
+        if let Some(limit) = f.limit {
+            qb.push(" LIMIT ").push_bind(limit.max(1));
+        }
+        let rows = qb.build().fetch_all(&self.pool).await?;
+        rows.into_iter().map(row_to_ticket).collect()
+    }
+
     async fn create_ticket(&self, ticket: &mut TicketRecord) -> Result<(), DbError> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("LOCK TABLE tickets IN EXCLUSIVE MODE")
@@ -380,6 +603,17 @@ impl TicketRepo for PostgresStore {
             })
             .collect()
     }
+}
+
+fn push_open_only(qb: &mut QueryBuilder<'_, Postgres>) {
+    qb.push(" AND t.status NOT IN (");
+    for (i, st) in TERMINAL_STATUSES.iter().enumerate() {
+        if i > 0 {
+            qb.push(", ");
+        }
+        qb.push_bind(*st);
+    }
+    qb.push(")");
 }
 
 fn row_to_ticket(row: sqlx::postgres::PgRow) -> Result<TicketRecord, DbError> {

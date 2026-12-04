@@ -15,6 +15,9 @@
 - **ITIL Core**: Incidents, Requests, and Changes with explicit state transitions, ITIL Impact x Urgency priority matrix, deterministic business-hours SLA engine (TTO/TTR + pause-on-Pending), and strictly isolated public/private followups.
 - **Real-Time Live Updates**: Built-in WebSocket hub (`/ws`) with live room presence and RBAC-filtered event streaming over a pluggable `EventBus` (`InMemoryBus` default, Valkey/NATS ready).
 - **Tamper-Evident Audit Log**: Sequential SHA-256 hash chain verifiable via `/api/v1/audit/verify` and `/admin/audit`.
+- **SSO (OIDC + PKCE)**: Authorization Code flow with PKCE S256, JIT provisioning and declarative group-to-`(entity, role, recursive)` mapping re-synced on every login.
+- **ACL-First Full-Text Search**: SQLite FTS5 / PostgreSQL `tsvector`; results are restricted to the caller's entity scopes and private followups are never indexed.
+- **Role-Adapted UI**: `/portal` self-service for requesters, `/tickets` technician console with quick views and live search (progressive enhancement, works without JS).
 - **Strict SSR Security**: Axum + Askama compile-time XSS-escaped templates, embedded zero-CDN Tabler-inspired CSS/JS, strict CSP (`script-src 'self'`, `style-src 'self'`, zero inline handlers, zero `innerHTML`), Argon2id passwords, and SSRF-guarded HMAC-SHA256 webhooks.
 
 ## 1-Binary Quickstart
@@ -30,6 +33,8 @@ cargo run --bin ferrum-itsm -- --seed-demo
 #   req-fr  / Req1234!    (requester on /root/corp/fr/, cannot see private notes)
 #   tech-de / Tech1234!   (technician on /root/corp/de/)
 ```
+
+Search the queue (JSON): `GET /api/v1/tickets?q=vpn&view=unassigned&status=New&priority=High`.
 
 Validate a configuration file before starting:
 
@@ -47,6 +52,7 @@ FERRUM_SESSION_SECRET=$(openssl rand -hex 32) \
 
 ## Documentation
 
+- [Roadmap v0.2](docs/ROADMAP-v0.2.md)
 - [Architecture Decision Record (ADR)](docs/ARCHITECTURE.md)
 - [Security Policy](docs/SECURITY.md)
 - [Changelog](CHANGELOG.md)

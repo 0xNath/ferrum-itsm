@@ -18,11 +18,24 @@ capacity = 512
 [auth]
 session_ttl_hours = 12
 
+# Single sign-on: OIDC Authorization Code + PKCE (S256). Users are created on first
+# login (JIT) and their SSO-managed roles are re-synchronised on every login.
 # [auth.oidc]
 # enabled = true
-# issuer_url = "https://idp.example.org/realms/corp"
+# issuer_url = "https://idp.example.org/realms/corp"       # discovery: <issuer>/.well-known/openid-configuration
 # client_id = "ferrum-itsm"
+# client_secret = "optional-for-confidential-clients"
 # redirect_uri = "https://itsm.example.org/auth/oidc/callback"
+# scopes = "openid profile email"
+# groups_claim = "groups"                                    # ID-token claim listing the user's groups
+# default_entity_path = "/root/corp/fr/"                     # fallback grant when no mapping matches
+# default_role = "requester"                                 # (omit default_entity_path to refuse such users)
+#
+# [[auth.oidc.group_mappings]]
+# claim_value = "itsm-techs-fr"
+# entity_path = "/root/corp/fr/"
+# role = "technician"
+# recursive = true
 
 # [auth.ldap]
 # enabled = true

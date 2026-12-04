@@ -564,13 +564,15 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "ferrum-core"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "argon2",
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "hex",
  "hmac",
+ "rand_core 0.6.4",
  "serde",
  "serde_json",
  "sha2",
@@ -583,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-db"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -599,9 +601,10 @@ dependencies = [
 
 [[package]]
 name = "ferrum-server"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "askama",
+ "async-trait",
  "axum",
  "chrono",
  "clap",
@@ -619,12 +622,13 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 
 [[package]]
 name = "ferrum-tickets"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "chrono",
  "ferrum-core",
@@ -638,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-webhooks"
-version = "0.1.0"
+version = "0.2.0-rc.1"
 dependencies = [
  "chrono",
  "ferrum-core",

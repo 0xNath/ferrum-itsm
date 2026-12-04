@@ -1,0 +1,17 @@
+#![forbid(unsafe_code)]
+
+mod common;
+
+use ferrum_db::Database;
+
+#[tokio::test]
+async fn sqlite_fts_search_is_acl_first_and_never_indexes_private_followups() {
+    let db = Database::connect("sqlite::memory:", 1).await.unwrap();
+    common::search_scenario(&db).await;
+}
+
+#[tokio::test]
+async fn sqlite_oidc_jit_upsert_and_role_resync() {
+    let db = Database::connect("sqlite::memory:", 1).await.unwrap();
+    common::oidc_scenario(&db).await;
+}

@@ -1,58 +1,165 @@
 (function () {
   "use strict";
 
-  const root = document.querySelector("[data-ws-room]");
-  if (!root) {
-    return;
+  // Replaces the children of `target` with the nodes of an HTML fragment fetched
+  // from our own origin. The markup is parsed by DOMParser into an inert document
+  // and nodes are moved over, so no string is ever interpreted as live HTML.
+  async function fetchFragment(url) {
+    const resp = await fetch(url, { credentials: "same-origin", headers: { Accept: "text/html" } });
+    if (!resp.ok) {
+      throw new Error("fragment request failed: " + resp.status);
+    }
+    const text = await resp.text();
+    return new DOMParser().parseFromString(text, "text/html");
   }
 
-  const room = root.getAttribute("data-ws-room");
-  const presenceEl = document.getElementById("live-presence");
-  const feedEl = document.getElementById("live-events");
-
-  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const wsUrl = proto + "//" + window.location.host + "/ws?room=" + encodeURIComponent(room);
-
-  function appendStatusLine(text) {
-    if (!feedEl) {
+  // ---- Technician console: live search, filters and quick views ----
+  function initConsoleSearch() {
+    const form = document.getElementById("ticket-filters");
+    const tbody = document.getElementById("ticket-rows");
+    if (!form || !tbody) {
       return;
     }
-    const item = document.createElement("li");
-    item.textContent = text;
-    feedEl.prepend(item);
-  }
+    const rowsUrl = form.getAttribute("data-rows-url") || "/tickets/rows";
+    const viewInput = document.getElementById("view-input");
+    const pills = Array.from(document.querySelectorAll(".pill-tabs .pill"));
+    let timer = null;
+    let sequence = 0;
 
-  function connect() {
-    const ws = new WebSocket(wsUrl);
-    ws.addEventListener("open", function () {
-      if (presenceEl) {
-        presenceEl.textContent = "Live updates connected";
-      }
-    });
-    ws.addEventListener("message", function (ev) {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === "presence_changed" && presenceEl) {
-          const users = Array.isArray(msg.active_users) ? msg.active_users.join(", ") : "";
-          presenceEl.textContent = "Active viewers: " + (users || "none");
-        } else if (msg.type === "ticket_followup_added") {
-          const tag = msg.is_private ? "[Private] " : "";
-          appendStatusLine(tag + "New followup by " + msg.author_name);
-        } else if (msg.type === "ticket_updated") {
-          appendStatusLine("Ticket status updated to " + msg.status);
-        } else if (msg.type === "ticket_created") {
-          appendStatusLine("New ticket created: " + msg.title + " (" + msg.priority + ")");
+    function currentQuery() {
+      const params = new URLSearchParams();
+      new FormData(form).forEach(function (value, key) {
+        if (typeof value === "string" && value !== "") {
+          params.set(key, value);
         }
+      });
+      return params;
+    }
+
+    async function refresh() {
+      const mine = ++sequence;
+      const params = currentQuery();
+      try {
+        const doc = await fetchFragment(rowsUrl + "?" + params.toString());
+        if (mine !== sequence) {
+          return; // a newer request superseded this one
+        }
+        tbody.replaceChildren(...Array.from(doc.querySelectorAll("tbody > tr")));
+        window.history.replaceState(null, "", "/tickets?" + params.toString());
       } catch (_err) {
-        // Ignore malformed frames
+        // Keep the current rows; the form still submits normally without JS.
       }
+    }
+
+    function schedule() {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(refresh, 250);
+    }
+
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      refresh();
     });
-    ws.addEventListener("close", function () {
-      if (presenceEl) {
-        presenceEl.textContent = "Live updates disconnected";
-      }
+    form.addEventListener("input", schedule);
+    form.addEventListener("change", schedule);
+
+    pills.forEach(function (pill) {
+      pill.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        if (viewInput) {
+          viewInput.value = pill.getAttribute("data-view") || "all";
+        }
+        pills.forEach(function (p) {
+          p.classList.toggle("pill-active", p === pill);
+        });
+        refresh();
+      });
     });
   }
 
-  connect();
+  // ---- Live updates over /ws ----
+  const root = document.querySelector("[data-ws-room]");
+
+  function initLive() {
+    if (!root) {
+      return;
+    }
+    const room = root.getAttribute("data-ws-room");
+    const presenceEl = document.getElementById("live-presence");
+    const feedEl = document.getElementById("live-events");
+    const cardsEl = document.getElementById("portal-cards");
+
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = proto + "//" + window.location.host + "/ws?room=" + encodeURIComponent(room);
+
+    function appendStatusLine(text) {
+      if (!feedEl) {
+        return;
+      }
+      const item = document.createElement("li");
+      item.textContent = text;
+      feedEl.prepend(item);
+    }
+
+    // The portal never displays event payloads (they may concern other people's
+    // tickets); an event only triggers a refresh of the caller's own cards.
+    let cardsTimer = null;
+    function refreshCards() {
+      if (!cardsEl) {
+        return;
+      }
+      window.clearTimeout(cardsTimer);
+      cardsTimer = window.setTimeout(async function () {
+        try {
+          const doc = await fetchFragment(cardsEl.getAttribute("data-fragment-url") || "/portal/cards");
+          const fresh = doc.body.firstElementChild;
+          if (fresh) {
+            cardsEl.replaceChildren(...Array.from(fresh.childNodes));
+          }
+        } catch (_err) {
+          // Ignore; the next event or a reload will catch up.
+        }
+      }, 300);
+    }
+
+    function connect() {
+      const ws = new WebSocket(wsUrl);
+      ws.addEventListener("open", function () {
+        if (presenceEl) {
+          presenceEl.textContent = "Live updates connected";
+        }
+      });
+      ws.addEventListener("message", function (ev) {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "presence_changed" && presenceEl) {
+            const users = Array.isArray(msg.active_users) ? msg.active_users.join(", ") : "";
+            presenceEl.textContent = "Active viewers: " + (users || "none");
+          } else if (msg.type === "ticket_followup_added") {
+            const tag = msg.is_private ? "[Private] " : "";
+            appendStatusLine(tag + "New followup by " + msg.author_name);
+            refreshCards();
+          } else if (msg.type === "ticket_updated") {
+            appendStatusLine("Ticket status updated to " + msg.status);
+            refreshCards();
+          } else if (msg.type === "ticket_created") {
+            appendStatusLine("New ticket created: " + msg.title + " (" + msg.priority + ")");
+            refreshCards();
+          }
+        } catch (_err) {
+          // Ignore malformed frames
+        }
+      });
+      ws.addEventListener("close", function () {
+        if (presenceEl) {
+          presenceEl.textContent = "Live updates disconnected";
+        }
+      });
+    }
+
+    connect();
+  }
+
+  initConsoleSearch();
+  initLive();
 })();

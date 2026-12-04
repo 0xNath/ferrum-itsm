@@ -8,7 +8,7 @@
       <div class="kpi-value">{{ username }}</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label">Visible Tickets</div>
+      <div class="kpi-label">Matching Tickets</div>
       <div class="kpi-value">{{ tickets.len() }}</div>
     </div>
     <div class="kpi">
@@ -68,6 +68,38 @@
 
   <div class="card">
     <h2 class="card-title">Ticket Queue</h2>
+    <nav class="pill-tabs" aria-label="Quick views">
+      {% for tab in tabs %}
+      <a class="pill{% if tab.active %} pill-active{% endif %}" href="{{ tab.href }}" data-view="{{ tab.key }}">{{ tab.label }}</a>
+      {% endfor %}
+    </nav>
+    <form class="toolbar" id="ticket-filters" method="get" action="/tickets" data-rows-url="/tickets/rows">
+      <input type="hidden" name="view" id="view-input" value="{{ view }}">
+      <input class="form-control" type="search" name="q" value="{{ q }}" placeholder="Search title, description, public replies" aria-label="Search tickets">
+      <select class="form-control" name="status" aria-label="Status">
+        <option value="">Any status</option>
+        <option value="New" {% if f_status == "New" %}selected{% endif %}>New</option>
+        <option value="Assigned" {% if f_status == "Assigned" %}selected{% endif %}>Assigned</option>
+        <option value="InProgress" {% if f_status == "InProgress" %}selected{% endif %}>In progress</option>
+        <option value="Pending" {% if f_status == "Pending" %}selected{% endif %}>Pending</option>
+        <option value="Resolved" {% if f_status == "Resolved" %}selected{% endif %}>Resolved</option>
+        <option value="Closed" {% if f_status == "Closed" %}selected{% endif %}>Closed</option>
+      </select>
+      <select class="form-control" name="priority" aria-label="Priority">
+        <option value="">Any priority</option>
+        <option value="Critical" {% if f_priority == "Critical" %}selected{% endif %}>Critical</option>
+        <option value="High" {% if f_priority == "High" %}selected{% endif %}>High</option>
+        <option value="Medium" {% if f_priority == "Medium" %}selected{% endif %}>Medium</option>
+        <option value="Low" {% if f_priority == "Low" %}selected{% endif %}>Low</option>
+      </select>
+      <select class="form-control" name="kind" aria-label="Kind">
+        <option value="">Any kind</option>
+        <option value="Incident" {% if f_kind == "Incident" %}selected{% endif %}>Incident</option>
+        <option value="Request" {% if f_kind == "Request" %}selected{% endif %}>Request</option>
+        <option value="Change" {% if f_kind == "Change" %}selected{% endif %}>Change</option>
+      </select>
+      <button class="btn btn-primary" type="submit">Search</button>
+    </form>
     <ul id="live-events"></ul>
     <table class="table">
       <thead>
@@ -81,18 +113,8 @@
           <th>TTR SLA</th>
         </tr>
       </thead>
-      <tbody>
-        {% for row in tickets %}
-        <tr>
-          <td class="mono">#{{ row.number }}</td>
-          <td><a href="/tickets/{{ row.id }}">{{ row.title }}</a></td>
-          <td class="mono">{{ row.entity_path }}</td>
-          <td>{{ row.kind }}</td>
-          <td><span class="badge">{{ row.priority }}</span></td>
-          <td><span class="badge">{{ row.status }}</span></td>
-          <td><span class="badge">{{ row.ttr_sla }}</span></td>
-        </tr>
-        {% endfor %}
+      <tbody id="ticket-rows">
+        {% include "tickets_rows.html" %}
       </tbody>
     </table>
   </div>

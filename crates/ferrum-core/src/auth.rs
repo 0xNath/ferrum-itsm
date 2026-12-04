@@ -101,12 +101,63 @@ impl SessionToken {
     }
 }
 
+/// Declarative mapping of one IdP group/claim value to an entity-scoped role.
+///
+/// ```toml
+/// [[auth.oidc.group_mappings]]
+/// claim_value = "itsm-techs-fr"
+/// entity_path = "/root/corp/fr/"
+/// role = "technician"
+/// recursive = true
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OidcGroupMapping {
+    pub claim_value: String,
+    pub entity_path: String,
+    pub role: String,
+    #[serde(default)]
+    pub recursive: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OidcConfig {
     pub enabled: bool,
     pub issuer_url: String,
     pub client_id: String,
     pub redirect_uri: String,
+    /// Confidential-client secret (optional: PKCE-only public clients omit it).
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    /// Overrides discovery (`<issuer>/.well-known/openid-configuration`) when set.
+    #[serde(default)]
+    pub authorization_endpoint: Option<String>,
+    /// Overrides discovery when set.
+    #[serde(default)]
+    pub token_endpoint: Option<String>,
+    #[serde(default = "default_oidc_scopes")]
+    pub scopes: String,
+    /// Name of the ID-token claim holding the user's groups.
+    #[serde(default = "default_groups_claim")]
+    pub groups_claim: String,
+    /// Entity granted `default_role` to users matching no mapping (none = login refused).
+    #[serde(default)]
+    pub default_entity_path: Option<String>,
+    #[serde(default = "default_oidc_role")]
+    pub default_role: String,
+    #[serde(default)]
+    pub group_mappings: Vec<OidcGroupMapping>,
+}
+
+fn default_oidc_scopes() -> String {
+    "openid profile email".to_string()
+}
+
+fn default_groups_claim() -> String {
+    "groups".to_string()
+}
+
+fn default_oidc_role() -> String {
+    "requester".to_string()
 }
 
 impl OidcConfig {
@@ -114,15 +165,46 @@ impl OidcConfig {
         if !self.enabled {
             return Ok(());
         }
+        let invalid = |msg: String| AuthError::InvalidProviderConfig(msg);
         if !self.issuer_url.starts_with("https://") {
-            return Err(AuthError::InvalidProviderConfig(
-                "oidc.issuer_url must use https://".into(),
-            ));
+            return Err(invalid("oidc.issuer_url must use https://".into()));
         }
         if self.client_id.trim().is_empty() || self.redirect_uri.trim().is_empty() {
-            return Err(AuthError::InvalidProviderConfig(
+            return Err(invalid(
                 "oidc.client_id and oidc.redirect_uri are required".into(),
             ));
+        }
+        for (name, endpoint) in [
+            ("authorization_endpoint", &self.authorization_endpoint),
+            ("token_endpoint", &self.token_endpoint),
+        ] {
+            if let Some(url) = endpoint
+                && !url.starts_with("https://")
+            {
+                return Err(invalid(format!("oidc.{name} must use https://")));
+            }
+        }
+        if self.groups_claim.trim().is_empty() || self.default_role.trim().is_empty() {
+            return Err(invalid(
+                "oidc.groups_claim and oidc.default_role must not be empty".into(),
+            ));
+        }
+        if let Some(path) = &self.default_entity_path {
+            crate::entity::EntityPath::parse(path)
+                .map_err(|e| invalid(format!("oidc.default_entity_path: {e}")))?;
+        }
+        for m in &self.group_mappings {
+            if m.claim_value.trim().is_empty() || m.role.trim().is_empty() {
+                return Err(invalid(
+                    "oidc.group_mappings entries need claim_value and role".into(),
+                ));
+            }
+            crate::entity::EntityPath::parse(&m.entity_path).map_err(|e| {
+                invalid(format!(
+                    "oidc.group_mappings '{}' entity_path: {e}",
+                    m.claim_value
+                ))
+            })?;
         }
         Ok(())
     }

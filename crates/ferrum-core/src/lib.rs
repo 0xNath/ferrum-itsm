@@ -14,12 +14,16 @@ pub mod config;
 pub mod entity;
 pub mod event_bus;
 pub mod modules;
+pub mod oidc;
 pub mod rbac;
 
 pub use audit::{AuditEntry, AuditError, HashChain};
-pub use auth::{AuthError, AuthProvider, LdapConfig, LocalAuth, OidcConfig, SessionToken};
+pub use auth::{
+    AuthError, AuthProvider, LdapConfig, LocalAuth, OidcConfig, OidcGroupMapping, SessionToken,
+};
 pub use config::{AppConfig, ConfigError};
 pub use entity::{Entity, EntityError, EntityPath};
 pub use event_bus::{DomainEvent, EventBus, InMemoryBus};
 pub use modules::{ModuleId, ModuleRegistry};
+pub use oidc::{IdTokenClaims, OidcError, OidcMapper, OidcTransaction, Pkce, ResolvedAssignment};
 pub use rbac::{AuthorizedContext, AuthzError, Permission, Role, RoleAssignment};

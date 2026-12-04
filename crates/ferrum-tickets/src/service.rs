@@ -4,13 +4,16 @@ use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use ferrum_core::{AuthorizedContext, AuthzError, DomainEvent, EventBus, Permission};
-use ferrum_db::{AuditRepo, DbError, EntityRepo, FollowupRecord, NewAuditEntry, TicketRepo};
+use ferrum_db::{
+    AuditRepo, DbError, EntityRepo, EntityScope, FollowupRecord, NewAuditEntry, QuickView,
+    TicketRepo, TicketSearchFilter,
+};
 use serde_json::json;
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::model::{Followup, Impact, Priority, Ticket, TicketKind, TicketStatus, Urgency};
-use crate::sla::SlaPolicy;
+use crate::sla::{SlaPolicy, SlaStatus};
 
 #[derive(Debug, Error)]
 pub enum TicketError {
@@ -39,6 +42,20 @@ pub struct CreateTicketInput {
     pub urgency: Urgency,
     pub title: String,
     pub description: String,
+}
+
+/// Search criteria accepted by [`TicketService::search`]. Entity visibility is never
+/// part of the request: it is always derived from the caller's `AuthorizedContext`.
+#[derive(Debug, Clone, Default)]
+pub struct TicketSearchRequest {
+    pub q: Option<String>,
+    pub status: Option<TicketStatus>,
+    pub priority: Option<Priority>,
+    pub kind: Option<TicketKind>,
+    pub view: QuickView,
+    /// Only tickets the caller opened (self-service portal).
+    pub requested_by_me: bool,
+    pub limit: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -160,6 +177,58 @@ where
             if ctx.can(Permission::TicketRead, &ticket.entity_path) {
                 out.push(ticket);
             }
+        }
+        Ok(out)
+    }
+
+    /// ACL-first search. The repository only ever sees the entity scopes granted by
+    /// `ticket:read` to `ctx` (deny by default), and every hit is re-checked against
+    /// the context. The index contains titles, descriptions and PUBLIC followups
+    /// only, so private technician notes are unreachable through search.
+    pub async fn search(
+        &self,
+        ctx: &AuthorizedContext,
+        req: TicketSearchRequest,
+    ) -> Result<Vec<Ticket>, TicketError> {
+        let mut scopes: Vec<EntityScope> = Vec::new();
+        for a in &ctx.assignments {
+            if !a.permissions.contains(&Permission::TicketRead) {
+                continue;
+            }
+            let scope = EntityScope {
+                path: a.entity_path.as_str().to_string(),
+                recursive: a.recursive,
+            };
+            if !scopes.contains(&scope) {
+                scopes.push(scope);
+            }
+        }
+        let filter = TicketSearchFilter {
+            q: req.q.filter(|q| !q.trim().is_empty()),
+            status: req.status.map(|s| s.as_str().to_string()),
+            priority: req.priority.map(|p| p.as_str().to_string()),
+            kind: req.kind.map(|k| k.as_str().to_string()),
+            quick_view: req.view,
+            viewer_id: Some(ctx.user_id),
+            requester_id: req.requested_by_me.then_some(ctx.user_id),
+            scopes,
+            limit: req.limit,
+        };
+        let records = self.repo.search_tickets(&filter).await?;
+        let now = Utc::now();
+        let mut out = Vec::with_capacity(records.len());
+        for rec in records {
+            let ticket = Ticket::from_record(rec).map_err(TicketError::Validation)?;
+            if !ctx.can(Permission::TicketRead, &ticket.entity_path) {
+                continue;
+            }
+            if req.view == QuickView::SlaRisk {
+                let eval = self.sla_policy.evaluate(&ticket, now);
+                if ticket.status.is_terminal() || eval.ttr_status == SlaStatus::OnTrack {
+                    continue;
+                }
+            }
+            out.push(ticket);
         }
         Ok(out)
     }
@@ -478,5 +547,185 @@ mod tests {
         assert_eq!(req_view.len(), 1);
         assert!(!req_view[0].is_private);
         assert_eq!(req_view[0].body, "Looking into it");
+    }
+
+    fn ctx_for(
+        id: Uuid,
+        name: &str,
+        entity: &Entity,
+        recursive: bool,
+        permissions: BTreeSet<Permission>,
+    ) -> AuthorizedContext {
+        AuthorizedContext::new(
+            id,
+            name,
+            name,
+            vec![RoleAssignment {
+                user_id: id,
+                entity_id: entity.id,
+                entity_path: entity.path.clone(),
+                recursive,
+                role_id: Uuid::new_v4(),
+                permissions,
+            }],
+        )
+    }
+
+    #[tokio::test]
+    async fn search_isolates_entities_hides_private_notes_and_filters_sla_risk() {
+        let db = Arc::new(Database::connect("sqlite::memory:", 1).await.unwrap());
+        let bus = Arc::new(InMemoryBus::default());
+        let svc = TicketService::new(db.clone(), bus, SlaPolicy::default());
+
+        let mut entities = Vec::new();
+        let corp = Entity {
+            id: Uuid::new_v4(),
+            parent_id: None,
+            slug: "corp".into(),
+            name: "Corp".into(),
+            path: EntityPath::parse("/root/corp/").unwrap(),
+            created_at: Utc::now(),
+        };
+        db.create_entity(&corp).await.unwrap();
+        for slug in ["fr", "de"] {
+            let e = Entity {
+                id: Uuid::new_v4(),
+                parent_id: Some(corp.id),
+                slug: slug.into(),
+                name: slug.into(),
+                path: corp.path.child_path(slug).unwrap(),
+                created_at: Utc::now(),
+            };
+            db.create_entity(&e).await.unwrap();
+            entities.push(e);
+        }
+        let (fr, de) = (entities[0].clone(), entities[1].clone());
+
+        let mut users = Vec::new();
+        for name in ["tech-fr", "req-fr", "tech-de"] {
+            let id = Uuid::new_v4();
+            db.create_user(&UserRecord {
+                id,
+                username: name.into(),
+                display_name: name.into(),
+                email: format!("{name}@test.local"),
+                password_hash: "$argon2id$x".into(),
+                active: true,
+                created_at: Utc::now(),
+            })
+            .await
+            .unwrap();
+            users.push(id);
+        }
+        let tech_perms = Permission::all();
+        let req_perms = BTreeSet::from([Permission::TicketRead, Permission::TicketWrite]);
+        let tech_fr = ctx_for(users[0], "tech-fr", &fr, true, tech_perms.clone());
+        let req_fr = ctx_for(users[1], "req-fr", &fr, false, req_perms);
+        let tech_de = ctx_for(users[2], "tech-de", &de, true, tech_perms);
+
+        let input = |entity: &Entity, title: &str| CreateTicketInput {
+            entity_id: entity.id,
+            kind: TicketKind::Incident,
+            impact: Impact::Medium,
+            urgency: Urgency::Medium,
+            title: title.into(),
+            description: "Shared word: gateway".into(),
+        };
+        let t_fr = svc
+            .create_ticket(&tech_fr, input(&fr, "Paris gateway down"))
+            .await
+            .unwrap();
+        let t_de = svc
+            .create_ticket(&tech_de, input(&de, "Berlin gateway down"))
+            .await
+            .unwrap();
+        svc.add_followup(
+            &tech_fr,
+            t_fr.id,
+            "Visible to the requester: rebooting".into(),
+            false,
+        )
+        .await
+        .unwrap();
+        svc.add_followup(
+            &tech_fr,
+            t_fr.id,
+            "Private: kryptonite credential leak".into(),
+            true,
+        )
+        .await
+        .unwrap();
+
+        let q = |text: &str| TicketSearchRequest {
+            q: Some(text.into()),
+            ..Default::default()
+        };
+
+        // Cross-entity isolation, whoever searches.
+        let hits = svc.search(&req_fr, q("gateway")).await.unwrap();
+        assert_eq!(hits.iter().map(|t| t.id).collect::<Vec<_>>(), vec![t_fr.id]);
+        let hits = svc.search(&tech_de, q("gateway")).await.unwrap();
+        assert_eq!(hits.iter().map(|t| t.id).collect::<Vec<_>>(), vec![t_de.id]);
+        assert!(svc.search(&tech_de, q("paris")).await.unwrap().is_empty());
+
+        // Public followups are searchable, private ones never are, for anybody.
+        assert_eq!(svc.search(&req_fr, q("rebooting")).await.unwrap().len(), 1);
+        assert!(
+            svc.search(&req_fr, q("kryptonite"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            svc.search(&tech_fr, q("kryptonite"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // A context without any ticket:read grant sees nothing at all.
+        let nobody = ctx_for(
+            Uuid::new_v4(),
+            "nobody",
+            &fr,
+            true,
+            BTreeSet::from([Permission::AuditRead]),
+        );
+        assert!(svc.search(&nobody, q("gateway")).await.unwrap().is_empty());
+        assert!(
+            svc.search(&nobody, TicketSearchRequest::default())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Quick views: "mine" and "unassigned", then SLA risk after a missed deadline.
+        let mine = TicketSearchRequest {
+            view: QuickView::Mine,
+            ..Default::default()
+        };
+        assert_eq!(svc.search(&tech_fr, mine).await.unwrap().len(), 1);
+        let unassigned = TicketSearchRequest {
+            view: QuickView::Unassigned,
+            ..Default::default()
+        };
+        assert_eq!(svc.search(&tech_fr, unassigned).await.unwrap().len(), 1);
+
+        let risk = TicketSearchRequest {
+            view: QuickView::SlaRisk,
+            ..Default::default()
+        };
+        assert!(svc.search(&tech_fr, risk.clone()).await.unwrap().is_empty());
+        let mut late = t_fr.clone();
+        late.ttr_due_at = Utc::now() - Duration::hours(1);
+        late.updated_at = Utc::now();
+        db.update_ticket(&late.to_record()).await.unwrap();
+        let hits = svc.search(&tech_fr, risk.clone()).await.unwrap();
+        assert_eq!(hits.iter().map(|t| t.id).collect::<Vec<_>>(), vec![t_fr.id]);
+        // ... and resolving it removes it from the view again.
+        svc.update_status(&tech_fr, t_fr.id, TicketStatus::Resolved)
+            .await
+            .unwrap();
+        assert!(svc.search(&tech_fr, risk).await.unwrap().is_empty());
     }
 }

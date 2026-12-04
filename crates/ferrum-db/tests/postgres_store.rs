@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+mod common;
+
 use chrono::{Duration, Utc};
 use ferrum_core::{Entity, EntityPath, HashChain, Permission, Role};
 use ferrum_db::{
@@ -130,4 +132,30 @@ async fn postgres_store_full_lifecycle() {
     let chain = db.list_audit_entries().await.expect("list audit");
     assert!(!chain.is_empty());
     HashChain::verify(&chain).expect("verify hash chain");
+}
+
+async fn pg_db(test: &str) -> Option<Database> {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        eprintln!("skipping {test}: DATABASE_URL not set");
+        return None;
+    };
+    if !(url.starts_with("postgres://") || url.starts_with("postgresql://")) {
+        eprintln!("skipping {test}: DATABASE_URL is not postgres");
+        return None;
+    }
+    Some(Database::connect(&url, 5).await.expect("connect postgres"))
+}
+
+#[tokio::test]
+async fn postgres_tsvector_search_is_acl_first_and_never_indexes_private_followups() {
+    if let Some(db) = pg_db("postgres search").await {
+        common::search_scenario(&db).await;
+    }
+}
+
+#[tokio::test]
+async fn postgres_oidc_jit_upsert_and_role_resync() {
+    if let Some(db) = pg_db("postgres oidc").await {
+        common::oidc_scenario(&db).await;
+    }
 }

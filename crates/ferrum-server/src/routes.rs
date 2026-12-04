@@ -4,22 +4,23 @@ use std::sync::atomic::Ordering;
 
 use askama::Template;
 use axum::Json;
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::header::{CONTENT_TYPE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use chrono::Utc;
 use ferrum_core::auth::verify_password;
-use ferrum_core::{AuditEntry, Entity, HashChain, Permission};
+use ferrum_core::{AuditEntry, AuthorizedContext, Entity, HashChain, Permission};
 use ferrum_db::{AuditRepo, EntityRepo, UserRepo};
 use ferrum_tickets::{
-    CreateTicketInput, Followup, Impact, Ticket, TicketError, TicketKind, TicketStatus, Urgency,
+    CreateTicketInput, Followup, Impact, Priority, QuickView, SlaStatus, Ticket, TicketError,
+    TicketKind, TicketSearchRequest, TicketStatus, Urgency,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::state::{AppState, SESSION_COOKIE_NAME};
+use crate::state::{AppState, SESSION_COOKIE_NAME, is_technician, landing_path};
 
 const APP_CSS: &str = include_str!("../static/css/app.css");
 const APP_JS: &str = include_str!("../static/js/app.js");
@@ -103,8 +104,9 @@ pub async fn metrics(State(state): State<AppState>) -> Response {
 
 #[derive(Template)]
 #[template(path = "login.html")]
-struct LoginTemplate {
-    error: String,
+pub(crate) struct LoginTemplate {
+    pub(crate) error: String,
+    pub(crate) oidc_enabled: bool,
 }
 
 struct TicketRowView {
@@ -116,6 +118,14 @@ struct TicketRowView {
     priority: String,
     status: String,
     ttr_sla: String,
+    sla_class: &'static str,
+}
+
+struct ViewTab {
+    key: &'static str,
+    label: &'static str,
+    active: bool,
+    href: String,
 }
 
 #[derive(Template)]
@@ -124,6 +134,54 @@ struct TicketsTemplate {
     username: String,
     entities: Vec<Entity>,
     tickets: Vec<TicketRowView>,
+    tabs: Vec<ViewTab>,
+    view: String,
+    q: String,
+    f_status: String,
+    f_priority: String,
+    f_kind: String,
+}
+
+#[derive(Template)]
+#[template(path = "tickets_rows_fragment.html")]
+struct TicketsRowsTemplate {
+    tickets: Vec<TicketRowView>,
+}
+
+struct PortalCardView {
+    id: Uuid,
+    number: i64,
+    title: String,
+    status: String,
+    created: String,
+    sla_label: &'static str,
+    sla_class: &'static str,
+}
+
+#[derive(Template)]
+#[template(path = "portal.html")]
+struct PortalTemplate {
+    username: String,
+    show_console: bool,
+    entities: Vec<Entity>,
+    cards: Vec<PortalCardView>,
+    error: String,
+}
+
+#[derive(Template)]
+#[template(path = "portal_cards_fragment.html")]
+struct PortalCardsTemplate {
+    cards: Vec<PortalCardView>,
+}
+
+#[derive(Template)]
+#[template(path = "portal_ticket.html")]
+struct PortalTicketTemplate {
+    username: String,
+    show_console: bool,
+    ticket: Ticket,
+    card: PortalCardView,
+    followups: Vec<Followup>,
 }
 
 #[derive(Template)]
@@ -156,13 +214,17 @@ fn render_template<T: Template>(tpl: &T) -> Response {
     }
 }
 
-pub async fn index_redirect() -> Redirect {
-    Redirect::to("/tickets")
+pub async fn index_redirect(State(state): State<AppState>, headers: HeaderMap) -> Redirect {
+    match state.authenticate_headers(&headers).await {
+        Some(ctx) => Redirect::to(landing_path(&ctx)),
+        None => Redirect::to("/login"),
+    }
 }
 
-pub async fn login_page() -> Response {
+pub async fn login_page(State(state): State<AppState>) -> Response {
     render_template(&LoginTemplate {
         error: String::new(),
+        oidc_enabled: state.oidc_enabled(),
     })
 }
 
@@ -174,8 +236,14 @@ pub struct LoginForm {
 
 pub async fn login_submit(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Response {
     match authenticate_credentials(&state, &form.username, &form.password).await {
-        Ok(cookie) => {
-            let mut resp = Redirect::to("/tickets").into_response();
+        Ok((cookie, user_id)) => {
+            let landing = match state.db.list_role_assignments(user_id).await {
+                Ok(assignments) => {
+                    landing_path(&AuthorizedContext::new(user_id, "", "", assignments))
+                }
+                Err(_) => "/portal",
+            };
+            let mut resp = Redirect::to(landing).into_response();
             if let Ok(val) = HeaderValue::from_str(&cookie) {
                 resp.headers_mut().insert(SET_COOKIE, val);
             }
@@ -185,6 +253,7 @@ pub async fn login_submit(State(state): State<AppState>, Form(form): Form<LoginF
             StatusCode::UNAUTHORIZED,
             render_template(&LoginTemplate {
                 error: "Invalid username or password".into(),
+                oidc_enabled: state.oidc_enabled(),
             }),
         )
             .into_response(),
@@ -200,23 +269,61 @@ pub async fn logout_submit() -> Response {
     resp
 }
 
-pub async fn tickets_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(ctx) = state.authenticate_headers(&headers).await else {
-        return Redirect::to("/login").into_response();
-    };
-    let all_entities = state.db.list_entities().await.unwrap_or_default();
-    let visible_entities: Vec<Entity> = all_entities
-        .into_iter()
-        .filter(|e| ctx.can(Permission::TicketWrite, &e.path))
-        .collect();
+/// Query string of the console, the rows fragment and `GET /api/v1/tickets`.
+/// Empty values (untouched HTML form fields) count as "not set".
+#[derive(Debug, Default, Deserialize)]
+pub struct SearchParams {
+    pub q: Option<String>,
+    pub view: Option<String>,
+    pub status: Option<String>,
+    pub priority: Option<String>,
+    pub kind: Option<String>,
+    pub limit: Option<i64>,
+}
 
+fn non_empty(v: &Option<String>) -> Option<&str> {
+    v.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+impl SearchParams {
+    fn to_request(&self) -> Result<TicketSearchRequest, String> {
+        let status = non_empty(&self.status)
+            .map(|s| TicketStatus::parse(s).ok_or_else(|| format!("invalid status '{s}'")))
+            .transpose()?;
+        let priority = non_empty(&self.priority)
+            .map(|s| Priority::parse(s).ok_or_else(|| format!("invalid priority '{s}'")))
+            .transpose()?;
+        let kind = non_empty(&self.kind)
+            .map(|s| TicketKind::parse(s).ok_or_else(|| format!("invalid kind '{s}'")))
+            .transpose()?;
+        let view = match non_empty(&self.view) {
+            None => QuickView::All,
+            Some(v) => QuickView::parse(v).ok_or_else(|| format!("invalid view '{v}'"))?,
+        };
+        Ok(TicketSearchRequest {
+            q: non_empty(&self.q).map(str::to_string),
+            status,
+            priority,
+            kind,
+            view,
+            requested_by_me: false,
+            limit: Some(self.limit.unwrap_or(500).clamp(1, 1000)),
+        })
+    }
+}
+
+fn sla_class(status: SlaStatus) -> &'static str {
+    match status {
+        SlaStatus::OnTrack => "sla-ontrack",
+        SlaStatus::AtRisk => "sla-atrisk",
+        SlaStatus::Breached => "sla-breached",
+    }
+}
+
+fn row_views(state: &AppState, tickets: Vec<Ticket>) -> Vec<TicketRowView> {
     let now = Utc::now();
     let policy = state.tickets.sla_policy();
-    let tickets = state
-        .tickets
-        .list_tickets(&ctx)
-        .await
-        .unwrap_or_default()
+    tickets
         .into_iter()
         .map(|t| {
             let eval = policy.evaluate(&t, now);
@@ -229,15 +336,294 @@ pub async fn tickets_page(State(state): State<AppState>, headers: HeaderMap) -> 
                 priority: t.priority.as_str().to_string(),
                 status: t.status.as_str().to_string(),
                 ttr_sla: eval.ttr_status.as_str().to_string(),
+                sla_class: sla_class(eval.ttr_status),
             }
         })
+        .collect()
+}
+
+fn portal_card(state: &AppState, t: &Ticket) -> PortalCardView {
+    let eval = state.tickets.sla_policy().evaluate(t, Utc::now());
+    let (sla_label, sla_class) = if t.status.is_terminal() {
+        ("Resolved", "sla-ontrack")
+    } else {
+        match eval.ttr_status {
+            SlaStatus::OnTrack => ("On track", "sla-ontrack"),
+            SlaStatus::AtRisk => ("At risk", "sla-atrisk"),
+            SlaStatus::Breached => ("Overdue", "sla-breached"),
+        }
+    };
+    PortalCardView {
+        id: t.id,
+        number: t.number,
+        title: t.title.clone(),
+        status: t.status.as_str().to_string(),
+        created: t.created_at.format("%Y-%m-%d %H:%M UTC").to_string(),
+        sla_label,
+        sla_class,
+    }
+}
+
+fn bad_request(msg: &str) -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
+}
+
+pub async fn tickets_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<SearchParams>,
+) -> Response {
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if !is_technician(&ctx) {
+        return Redirect::to("/portal").into_response();
+    }
+    let req = match params.to_request() {
+        Ok(r) => r,
+        Err(msg) => return bad_request(&msg),
+    };
+    let view = req.view;
+    let all_entities = state.db.list_entities().await.unwrap_or_default();
+    let visible_entities: Vec<Entity> = all_entities
+        .into_iter()
+        .filter(|e| ctx.can(Permission::TicketWrite, &e.path))
         .collect();
 
+    let tickets = match state.tickets.search(&ctx, req).await {
+        Ok(t) => row_views(&state, t),
+        Err(err) => return ticket_err_response(err),
+    };
+
+    let tab = |v: QuickView, label: &'static str| {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query.append_pair("view", v.as_str());
+        ViewTab {
+            key: v.as_str(),
+            label,
+            active: v == view,
+            href: format!("/tickets?{}", query.finish()),
+        }
+    };
     render_template(&TicketsTemplate {
         username: ctx.display_name,
         entities: visible_entities,
         tickets,
+        tabs: vec![
+            tab(QuickView::All, "All"),
+            tab(QuickView::Mine, "My Tickets"),
+            tab(QuickView::Unassigned, "Unassigned"),
+            tab(QuickView::SlaRisk, "SLA At Risk"),
+        ],
+        view: view.as_str().to_string(),
+        q: non_empty(&params.q).unwrap_or_default().to_string(),
+        f_status: non_empty(&params.status).unwrap_or_default().to_string(),
+        f_priority: non_empty(&params.priority).unwrap_or_default().to_string(),
+        f_kind: non_empty(&params.kind).unwrap_or_default().to_string(),
     })
+}
+
+/// `GET /tickets/rows`: the table body only, fetched by `static/js/app.js`.
+pub async fn tickets_rows(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<SearchParams>,
+) -> Response {
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let req = match params.to_request() {
+        Ok(r) => r,
+        Err(msg) => return bad_request(&msg),
+    };
+    match state.tickets.search(&ctx, req).await {
+        Ok(t) => render_template(&TicketsRowsTemplate {
+            tickets: row_views(&state, t),
+        }),
+        Err(err) => ticket_err_response(err),
+    }
+}
+
+// --- Self-service portal ---
+
+async fn my_cards(
+    state: &AppState,
+    ctx: &AuthorizedContext,
+) -> Result<Vec<PortalCardView>, Response> {
+    let req = TicketSearchRequest {
+        requested_by_me: true,
+        limit: Some(100),
+        ..Default::default()
+    };
+    match state.tickets.search(ctx, req).await {
+        Ok(tickets) => Ok(tickets.iter().map(|t| portal_card(state, t)).collect()),
+        Err(err) => Err(ticket_err_response(err)),
+    }
+}
+
+async fn writable_entities(state: &AppState, ctx: &AuthorizedContext) -> Vec<Entity> {
+    state
+        .db
+        .list_entities()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| ctx.can(Permission::TicketWrite, &e.path))
+        .collect()
+}
+
+async fn render_portal(
+    state: &AppState,
+    ctx: AuthorizedContext,
+    error: String,
+    status: StatusCode,
+) -> Response {
+    let cards = match my_cards(state, &ctx).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let entities = writable_entities(state, &ctx).await;
+    let mut resp = render_template(&PortalTemplate {
+        show_console: is_technician(&ctx),
+        username: ctx.display_name,
+        entities,
+        cards,
+        error,
+    });
+    *resp.status_mut() = status;
+    resp
+}
+
+pub async fn portal_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    render_portal(&state, ctx, String::new(), StatusCode::OK).await
+}
+
+/// `GET /portal/cards`: "My Tickets" fragment refreshed live by `static/js/app.js`.
+pub async fn portal_cards(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match my_cards(&state, &ctx).await {
+        Ok(cards) => render_template(&PortalCardsTemplate { cards }),
+        Err(resp) => resp,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PortalCreateForm {
+    pub entity_id: Uuid,
+    pub kind: String,
+    pub urgency: String,
+    pub title: String,
+    pub description: String,
+}
+
+pub async fn portal_create(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<PortalCreateForm>,
+) -> Response {
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    // Requesters only choose a kind and how urgent it is; impact is triaged later.
+    let kind = match TicketKind::parse(&form.kind) {
+        Some(k @ (TicketKind::Incident | TicketKind::Request)) => k,
+        _ => TicketKind::Incident,
+    };
+    let input = CreateTicketInput {
+        entity_id: form.entity_id,
+        kind,
+        impact: Impact::Medium,
+        urgency: Urgency::parse(&form.urgency).unwrap_or(Urgency::Medium),
+        title: form.title,
+        description: form.description,
+    };
+    match state.tickets.create_ticket(&ctx, input).await {
+        Ok(t) => Redirect::to(&format!("/portal/tickets/{}", t.id)).into_response(),
+        Err(TicketError::Validation(msg)) => {
+            render_portal(&state, ctx, msg, StatusCode::BAD_REQUEST).await
+        }
+        Err(TicketError::Authz(_) | TicketError::EntityNotFound) => {
+            render_portal(
+                &state,
+                ctx,
+                "You cannot submit requests for this location".into(),
+                StatusCode::FORBIDDEN,
+            )
+            .await
+        }
+        Err(err) => ticket_err_response(err),
+    }
+}
+
+/// A requester only ever sees tickets they opened; technicians may follow any
+/// ticket they can read. Private followups are never rendered in the portal.
+async fn portal_ticket_for(
+    state: &AppState,
+    ctx: &AuthorizedContext,
+    id: Uuid,
+) -> Result<Ticket, Response> {
+    let ticket = state
+        .tickets
+        .get_ticket(ctx, id)
+        .await
+        .map_err(ticket_err_response)?;
+    if ticket.requester_id != ctx.user_id && !is_technician(ctx) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    Ok(ticket)
+}
+
+pub async fn portal_ticket_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    let ticket = match portal_ticket_for(&state, &ctx, id).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+    let followups = match state.tickets.list_followups(&ctx, id).await {
+        Ok(f) => f.into_iter().filter(|f| !f.is_private).collect(),
+        Err(err) => return ticket_err_response(err),
+    };
+    render_template(&PortalTicketTemplate {
+        show_console: is_technician(&ctx),
+        username: ctx.display_name.clone(),
+        card: portal_card(&state, &ticket),
+        ticket,
+        followups,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PortalReplyForm {
+    pub body: String,
+}
+
+pub async fn portal_reply(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(form): Form<PortalReplyForm>,
+) -> Response {
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if let Err(resp) = portal_ticket_for(&state, &ctx, id).await {
+        return resp;
+    }
+    match state.tickets.add_followup(&ctx, id, form.body, false).await {
+        Ok(_) => Redirect::to(&format!("/portal/tickets/{id}")).into_response(),
+        Err(err) => ticket_err_response(err),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -280,6 +666,9 @@ pub async fn ticket_detail_page(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    if !is_technician(&ctx) {
+        return Redirect::to(&format!("/portal/tickets/{id}")).into_response();
+    }
     let ticket = match state.tickets.get_ticket(&ctx, id).await {
         Ok(t) => t,
         Err(err) => return ticket_err_response(err),
@@ -379,7 +768,7 @@ pub struct ApiLoginReq {
 
 pub async fn api_login(State(state): State<AppState>, Json(req): Json<ApiLoginReq>) -> Response {
     match authenticate_credentials(&state, &req.username, &req.password).await {
-        Ok(cookie) => {
+        Ok((cookie, _)) => {
             let mut resp = (
                 StatusCode::OK,
                 Json(json!({ "authenticated": true, "username": req.username })),
@@ -398,11 +787,19 @@ pub async fn api_login(State(state): State<AppState>, Json(req): Json<ApiLoginRe
     }
 }
 
-pub async fn api_list_tickets(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn api_list_tickets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<SearchParams>,
+) -> Response {
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    match state.tickets.list_tickets(&ctx).await {
+    let req = match params.to_request() {
+        Ok(r) => r,
+        Err(msg) => return bad_request(&msg),
+    };
+    match state.tickets.search(&ctx, req).await {
         Ok(tickets) => (StatusCode::OK, Json(tickets)).into_response(),
         Err(err) => ticket_err_response(err),
     }
@@ -598,7 +995,7 @@ async fn authenticate_credentials(
     state: &AppState,
     username: &str,
     password: &str,
-) -> Result<String, ()> {
+) -> Result<(String, Uuid), ()> {
     let user = state
         .db
         .get_user_by_username(username)
@@ -613,7 +1010,7 @@ async fn authenticate_credentials(
         return Err(());
     }
     let token = state.sign_session(user.id).map_err(|_| ())?;
-    Ok(state.build_session_cookie(&token))
+    Ok((state.build_session_cookie(&token), user.id))
 }
 
 fn ticket_err_response(err: TicketError) -> Response {

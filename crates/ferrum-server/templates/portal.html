@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Self-Service Portal - Ferrum ITSM{% endblock %}
+{% block nav %}
+<a href="/portal">My Requests</a>
+{% if show_console %}
+<a href="/tickets">Technician Console</a>
+{% endif %}
+{% endblock %}
+{% block content %}
+<div data-ws-room="tickets">
+  <div class="card">
+    <h1 class="card-title">Hello {{ username }}, how can we help?</h1>
+    {% if !error.is_empty() %}
+    <div class="alert alert-danger">{{ error }}</div>
+    {% endif %}
+    {% if entities.is_empty() %}
+    <p class="muted">Your account cannot submit requests yet. Please contact your administrator.</p>
+    {% else %}
+    <form method="post" action="/portal">
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label" for="entity_id">Location</label>
+          <select class="form-control" id="entity_id" name="entity_id" required>
+            {% for entity in entities %}
+            <option value="{{ entity.id }}">{{ entity.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="kind">What is this about?</label>
+          <select class="form-control" id="kind" name="kind">
+            <option value="Request">Submit a request</option>
+            <option value="Incident">Report an incident</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="urgency">How urgent is it?</label>
+          <select class="form-control" id="urgency" name="urgency">
+            <option value="Low">Can wait</option>
+            <option value="Medium" selected>Normal</option>
+            <option value="High">I cannot work</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="title">Summary</label>
+        <input class="form-control" id="title" name="title" type="text" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="description">Details</label>
+        <textarea class="form-control" id="description" name="description" rows="4"></textarea>
+      </div>
+      <button class="btn btn-primary" type="submit">Send</button>
+    </form>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">My Tickets</h2>
+    <div class="ticket-cards" id="portal-cards" data-fragment-url="/portal/cards">
+      {% include "portal_cards.html" %}
+    </div>
+  </div>
+</div>
+{% endblock %}

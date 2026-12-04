@@ -1,0 +1,385 @@
+#![forbid(unsafe_code)]
+#![allow(dead_code)]
+
+//! Backend-agnostic scenarios shared by the SQLite and PostgreSQL integration tests so
+//! both engines are held to exactly the same search and SSO-provisioning contract.
+
+use std::collections::BTreeSet;
+
+use chrono::{Duration, Utc};
+use ferrum_core::{Entity, EntityPath, Permission, Role};
+use ferrum_db::{
+    Database, EntityRepo, EntityScope, FollowupRecord, OidcAssignmentInput, OidcUserUpsert,
+    QuickView, TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo,
+};
+use uuid::Uuid;
+
+fn scope(path: &EntityPath, recursive: bool) -> EntityScope {
+    EntityScope {
+        path: path.as_str().to_string(),
+        recursive,
+    }
+}
+
+async fn entity(db: &Database, parent: Option<&Entity>, slug: &str) -> Entity {
+    let path = match parent {
+        Some(p) => p.path.child_path(slug).unwrap(),
+        None => EntityPath::root().child_path(slug).unwrap(),
+    };
+    let e = Entity {
+        id: Uuid::new_v4(),
+        parent_id: parent.map(|p| p.id),
+        slug: slug.to_string(),
+        name: slug.to_string(),
+        path,
+        created_at: Utc::now(),
+    };
+    db.create_entity(&e).await.unwrap();
+    e
+}
+
+async fn user(db: &Database, name: &str) -> UserRecord {
+    let u = UserRecord {
+        id: Uuid::new_v4(),
+        username: name.to_string(),
+        display_name: name.to_string(),
+        email: format!("{name}@example.test"),
+        password_hash: "$argon2id$stub".into(),
+        active: true,
+        created_at: Utc::now(),
+    };
+    db.create_user(&u).await.unwrap();
+    u
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ticket(
+    db: &Database,
+    entity: &Entity,
+    requester: &UserRecord,
+    title: &str,
+    kind: &str,
+    status: &str,
+    priority: &str,
+    assignee: Option<&UserRecord>,
+) -> TicketRecord {
+    let now = Utc::now();
+    let mut t = TicketRecord {
+        id: Uuid::new_v4(),
+        number: 0,
+        entity_id: entity.id,
+        entity_path: entity.path.as_str().to_string(),
+        kind: kind.into(),
+        status: status.into(),
+        priority: priority.into(),
+        impact: "Medium".into(),
+        urgency: "Medium".into(),
+        title: title.into(),
+        description: "plain description".into(),
+        requester_id: requester.id,
+        assignee_id: assignee.map(|a| a.id),
+        tto_due_at: now + Duration::hours(2),
+        ttr_due_at: now + Duration::hours(8),
+        pending_started_at: None,
+        pending_total_secs: 0,
+        created_at: now,
+        updated_at: now,
+        resolved_at: None,
+    };
+    db.create_ticket(&mut t).await.unwrap();
+    t
+}
+
+async fn followup(db: &Database, t: &TicketRecord, author: &UserRecord, body: &str, private: bool) {
+    db.add_followup(&FollowupRecord {
+        id: Uuid::new_v4(),
+        ticket_id: t.id,
+        author_id: author.id,
+        author_name: author.display_name.clone(),
+        body: body.into(),
+        is_private: private,
+        created_at: Utc::now(),
+    })
+    .await
+    .unwrap();
+}
+
+fn ids(rows: &[TicketRecord]) -> BTreeSet<Uuid> {
+    rows.iter().map(|r| r.id).collect()
+}
+
+pub async fn search_scenario(db: &Database) {
+    let sfx = Uuid::new_v4().simple().to_string();
+    let kw = format!("zzk{}", &sfx[..10]);
+    let secret = format!("zzsecret{}", &sfx[10..20]);
+    let pubword = format!("zzpub{}", &sfx[20..30]);
+
+    let corp = entity(db, None, &format!("c{}", &sfx[..12])).await;
+    let fr = entity(db, Some(&corp), "fr").await;
+    let de = entity(db, Some(&corp), "de").await;
+    let alice = user(db, &format!("alice-{}", &sfx[..8])).await;
+    let tech = user(db, &format!("tech-{}", &sfx[..8])).await;
+
+    let t_fr = ticket(
+        db,
+        &fr,
+        &alice,
+        &format!("Printer jam {kw}"),
+        "Incident",
+        "New",
+        "High",
+        None,
+    )
+    .await;
+    let t_de = ticket(
+        db,
+        &de,
+        &alice,
+        &format!("Printer jam {kw} Berlin"),
+        "Request",
+        "Assigned",
+        "Low",
+        Some(&tech),
+    )
+    .await;
+    let t_other = ticket(
+        db,
+        &fr,
+        &tech,
+        "Unrelated laptop",
+        "Incident",
+        "Resolved",
+        "Medium",
+        None,
+    )
+    .await;
+    followup(
+        db,
+        &t_other,
+        &tech,
+        &format!("public hint {pubword}"),
+        false,
+    )
+    .await;
+    followup(
+        db,
+        &t_fr,
+        &tech,
+        &format!("internal root cause {secret}"),
+        true,
+    )
+    .await;
+
+    let base = |scopes: Vec<EntityScope>| TicketSearchFilter {
+        scopes,
+        viewer_id: Some(alice.id),
+        ..Default::default()
+    };
+
+    // Cross-entity isolation: FR scope never returns DE tickets.
+    let mut f = base(vec![scope(&fr.path, true)]);
+    f.q = Some(kw.clone());
+    assert_eq!(ids(&db.search_tickets(&f).await.unwrap()), [t_fr.id].into());
+
+    let mut f = base(vec![scope(&de.path, false)]);
+    f.q = Some(kw.clone());
+    assert_eq!(ids(&db.search_tickets(&f).await.unwrap()), [t_de.id].into());
+
+    // Recursive parent scope sees both; non-recursive parent scope sees neither.
+    let mut f = base(vec![scope(&corp.path, true)]);
+    f.q = Some(kw.clone());
+    assert_eq!(
+        ids(&db.search_tickets(&f).await.unwrap()),
+        [t_fr.id, t_de.id].into()
+    );
+    let mut f = base(vec![scope(&corp.path, false)]);
+    f.q = Some(kw.clone());
+    assert!(db.search_tickets(&f).await.unwrap().is_empty());
+
+    // Deny by default: no scopes, no results.
+    let mut f = base(vec![]);
+    f.q = Some(kw.clone());
+    assert!(db.search_tickets(&f).await.unwrap().is_empty());
+
+    // Private followups are not indexed at all; public ones are.
+    let all = vec![scope(&corp.path, true)];
+    let mut f = base(all.clone());
+    f.q = Some(secret.clone());
+    assert!(db.search_tickets(&f).await.unwrap().is_empty());
+    f.q = Some(pubword.clone());
+    assert_eq!(
+        ids(&db.search_tickets(&f).await.unwrap()),
+        [t_other.id].into()
+    );
+
+    // Prefix and multi-token (AND) matching, and hostile input is inert.
+    f.q = Some(kw[..8].to_string());
+    assert_eq!(db.search_tickets(&f).await.unwrap().len(), 2);
+    f.q = Some(format!("PRINTER {kw} berlin"));
+    assert_eq!(ids(&db.search_tickets(&f).await.unwrap()), [t_de.id].into());
+    f.q = Some(format!("{kw}\" OR * ) --"));
+    db.search_tickets(&f).await.unwrap();
+    f.q = Some("!!!".into());
+    assert!(db.search_tickets(&f).await.unwrap().is_empty());
+
+    // Structured filters.
+    let mut f = base(all.clone());
+    f.q = Some(kw.clone());
+    f.status = Some("Assigned".into());
+    assert_eq!(ids(&db.search_tickets(&f).await.unwrap()), [t_de.id].into());
+    f.status = None;
+    f.priority = Some("High".into());
+    assert_eq!(ids(&db.search_tickets(&f).await.unwrap()), [t_fr.id].into());
+    f.priority = None;
+    f.kind = Some("Request".into());
+    assert_eq!(ids(&db.search_tickets(&f).await.unwrap()), [t_de.id].into());
+
+    // Quick views.
+    let mut f = base(all.clone());
+    f.quick_view = QuickView::Unassigned;
+    assert_eq!(
+        ids(&db.search_tickets(&f).await.unwrap()),
+        [t_fr.id].into(),
+        "unassigned view excludes assigned and resolved tickets"
+    );
+    f.quick_view = QuickView::Mine;
+    f.viewer_id = Some(tech.id);
+    assert_eq!(
+        ids(&db.search_tickets(&f).await.unwrap()),
+        [t_de.id, t_other.id].into(),
+        "mine = requested by or assigned to the viewer"
+    );
+    f.viewer_id = None;
+    assert!(db.search_tickets(&f).await.unwrap().is_empty());
+    f.quick_view = QuickView::SlaRisk;
+    assert!(!ids(&db.search_tickets(&f).await.unwrap()).contains(&t_other.id));
+
+    // Portal "my tickets".
+    let mut f = base(all.clone());
+    f.requester_id = Some(alice.id);
+    assert_eq!(
+        ids(&db.search_tickets(&f).await.unwrap()),
+        [t_fr.id, t_de.id].into()
+    );
+    f.limit = Some(1);
+    assert_eq!(db.search_tickets(&f).await.unwrap().len(), 1);
+
+    // The index follows updates of the ticket title.
+    let mut updated = t_fr.clone();
+    updated.status = "InProgress".into();
+    db.update_ticket(&updated).await.unwrap();
+    let mut f = base(all);
+    f.q = Some(kw);
+    assert_eq!(db.search_tickets(&f).await.unwrap().len(), 2);
+}
+
+pub async fn oidc_scenario(db: &Database) {
+    let sfx = Uuid::new_v4().simple().to_string();
+    let corp = entity(db, None, &format!("o{}", &sfx[..12])).await;
+    let fr = entity(db, Some(&corp), "fr").await;
+    let de = entity(db, Some(&corp), "de").await;
+    let req_role = Role {
+        id: Uuid::new_v4(),
+        name: format!("req-{}", &sfx[..8]),
+        permissions: BTreeSet::from([Permission::TicketRead, Permission::TicketWrite]),
+    };
+    let tech_role = Role {
+        id: Uuid::new_v4(),
+        name: format!("tech-{}", &sfx[..8]),
+        permissions: Permission::all(),
+    };
+    db.create_role(&req_role).await.unwrap();
+    db.create_role(&tech_role).await.unwrap();
+
+    let issuer = format!("https://idp-{}.example.test", &sfx[..8]);
+    let grant = |e: &Entity, role: &Role, recursive| OidcAssignmentInput {
+        entity_path: e.path.as_str().to_string(),
+        role_name: role.name.clone(),
+        recursive,
+    };
+    let mut input = OidcUserUpsert {
+        provider: issuer.clone(),
+        subject: "sub-1".into(),
+        username_hint: format!("Jane.Doe-{}", &sfx[..6]),
+        display_name: "Jane Doe".into(),
+        email: "jane@example.test".into(),
+        assignments: vec![grant(&fr, &req_role, false)],
+    };
+
+    // First login: JIT creation + initial grants.
+    let first = db.upsert_oidc_user(&input).await.unwrap();
+    assert!(first.created);
+    assert!(first.assignments_changed);
+    assert!(first.skipped.is_empty());
+    assert_eq!(first.user.username, input.username_hint.to_lowercase());
+    assert_eq!(first.user.password_hash, "!sso");
+    let a = db.list_role_assignments(first.user.id).await.unwrap();
+    assert_eq!(a.len(), 1);
+    assert!(!a[0].recursive);
+    assert!(a[0].permissions.contains(&Permission::TicketWrite));
+    assert!(!a[0].permissions.contains(&Permission::TicketAssign));
+
+    // Second login with identical claims: same user, nothing to change.
+    let again = db.upsert_oidc_user(&input).await.unwrap();
+    assert!(!again.created);
+    assert!(!again.assignments_changed);
+    assert_eq!(again.user.id, first.user.id);
+
+    // A locally granted role must survive SSO re-sync.
+    db.assign_role(first.user.id, de.id, req_role.id, false)
+        .await
+        .unwrap();
+
+    // Promotion in the IdP: role is re-synced, profile refreshed.
+    input.display_name = "Jane Q. Doe".into();
+    input.assignments = vec![grant(&fr, &tech_role, true)];
+    let promoted = db.upsert_oidc_user(&input).await.unwrap();
+    assert!(!promoted.created);
+    assert!(promoted.assignments_changed);
+    assert_eq!(promoted.user.display_name, "Jane Q. Doe");
+    let a = db.list_role_assignments(first.user.id).await.unwrap();
+    assert_eq!(a.len(), 2, "one SSO-managed + one local assignment");
+    assert!(a.iter().any(|x| x.entity_id == fr.id
+        && x.recursive
+        && x.permissions.contains(&Permission::TicketAssign)));
+    assert!(a.iter().any(|x| x.entity_id == de.id && !x.recursive));
+
+    // Demotion / removal revokes SSO-managed grants only.
+    input.assignments = vec![];
+    let revoked = db.upsert_oidc_user(&input).await.unwrap();
+    assert!(revoked.assignments_changed);
+    let a = db.list_role_assignments(first.user.id).await.unwrap();
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[0].entity_id, de.id);
+
+    // Unknown entity / role are reported, not fatal.
+    input.assignments = vec![
+        OidcAssignmentInput {
+            entity_path: "/root/does-not-exist/".into(),
+            role_name: req_role.name.clone(),
+            recursive: false,
+        },
+        OidcAssignmentInput {
+            entity_path: fr.path.as_str().to_string(),
+            role_name: "no-such-role".into(),
+            recursive: false,
+        },
+    ];
+    let partial = db.upsert_oidc_user(&input).await.unwrap();
+    assert_eq!(partial.skipped.len(), 2);
+    assert!(partial.applied.is_empty());
+
+    // A different subject with the same username hint gets a distinct username and
+    // never hijacks the first account.
+    let other = db
+        .upsert_oidc_user(&OidcUserUpsert {
+            subject: "sub-2".into(),
+            assignments: vec![grant(&fr, &req_role, false)],
+            ..input.clone()
+        })
+        .await
+        .unwrap();
+    assert!(other.created);
+    assert_ne!(other.user.id, first.user.id);
+    assert_ne!(other.user.username, first.user.username);
+}

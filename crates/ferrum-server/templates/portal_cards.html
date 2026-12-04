@@ -1,0 +1,14 @@
+{% for card in cards %}
+<a class="ticket-card" href="/portal/tickets/{{ card.id }}">
+  <span class="ticket-card-number mono">#{{ card.number }}</span>
+  <span class="ticket-card-title">{{ card.title }}</span>
+  <span class="ticket-card-meta">
+    <span class="badge">{{ card.status }}</span>
+    <span class="badge {{ card.sla_class }}">{{ card.sla_label }}</span>
+    <span class="muted">{{ card.created }}</span>
+  </span>
+</a>
+{% endfor %}
+{% if cards.is_empty() %}
+<p class="muted">You have not submitted any request yet.</p>
+{% endif %}

@@ -13,8 +13,9 @@ use uuid::Uuid;
 
 pub use postgres::PostgresStore;
 pub use repo::{
-    AuditRepo, DbError, EntityRepo, FollowupRecord, NewAuditEntry, TicketRecord, TicketRepo,
-    UserRecord, UserRepo,
+    AuditRepo, DbError, EntityRepo, EntityScope, FollowupRecord, NewAuditEntry,
+    OidcAssignmentInput, OidcUpsertOutcome, OidcUserUpsert, QuickView, TicketRecord, TicketRepo,
+    TicketSearchFilter, UserRecord, UserRepo, search_tokens,
 };
 pub use sqlite::SqliteStore;
 
@@ -150,6 +151,13 @@ impl UserRepo for Database {
             Self::Postgres(p) => p.list_role_assignments(user_id).await,
         }
     }
+
+    async fn upsert_oidc_user(&self, input: &OidcUserUpsert) -> Result<OidcUpsertOutcome, DbError> {
+        match self {
+            Self::Sqlite(s) => s.upsert_oidc_user(input).await,
+            Self::Postgres(p) => p.upsert_oidc_user(input).await,
+        }
+    }
 }
 
 #[async_trait]
@@ -193,6 +201,16 @@ impl TicketRepo for Database {
         match self {
             Self::Sqlite(s) => s.list_followups(ticket_id).await,
             Self::Postgres(p) => p.list_followups(ticket_id).await,
+        }
+    }
+
+    async fn search_tickets(
+        &self,
+        filter: &TicketSearchFilter,
+    ) -> Result<Vec<TicketRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.search_tickets(filter).await,
+            Self::Postgres(p) => p.search_tickets(filter).await,
         }
     }
 }

@@ -1,0 +1,14 @@
+{% for row in tickets %}
+<tr>
+  <td class="mono">#{{ row.number }}</td>
+  <td><a href="/tickets/{{ row.id }}">{{ row.title }}</a></td>
+  <td class="mono">{{ row.entity_path }}</td>
+  <td>{{ row.kind }}</td>
+  <td><span class="badge">{{ row.priority }}</span></td>
+  <td><span class="badge">{{ row.status }}</span></td>
+  <td><span class="badge {{ row.sla_class }}">{{ row.ttr_sla }}</span></td>
+</tr>
+{% endfor %}
+{% if tickets.is_empty() %}
+<tr><td colspan="7" class="muted">No ticket matches.</td></tr>
+{% endif %}
