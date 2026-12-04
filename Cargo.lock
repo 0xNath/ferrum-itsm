@@ -601,7 +601,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "ferrum-blobs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -618,8 +618,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrum-cmdb"
+version = "0.3.0"
+dependencies = [
+ "chrono",
+ "ferrum-core",
+ "ferrum-db",
+ "hex",
+ "hmac",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "ferrum-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -640,7 +660,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-db"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -656,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-mail"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -675,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "askama",
  "async-trait",
@@ -683,6 +703,7 @@ dependencies = [
  "chrono",
  "clap",
  "ferrum-blobs",
+ "ferrum-cmdb",
  "ferrum-core",
  "ferrum-db",
  "ferrum-mail",
@@ -705,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-tickets"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "ferrum-core",
@@ -719,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-webhooks"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "ferrum-core",

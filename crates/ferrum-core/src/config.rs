@@ -39,6 +39,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub mail: MailConfig,
     #[serde(default)]
+    pub cmdb: CmdbConfig,
+    #[serde(default)]
     pub webhooks: Vec<WebhookTargetConfig>,
 }
 
@@ -309,6 +311,50 @@ pub struct ImapMailConfig {
     pub default_entity_path: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CmdbConfig {
+    #[serde(default)]
+    pub agent_ingest: Option<CmdbAgentIngestConfig>,
+    #[serde(default = "default_cmdb_stale_hours")]
+    pub stale_threshold_hours: i64,
+    #[serde(default)]
+    pub ignored_fields: Vec<String>,
+    #[serde(default)]
+    pub dynatrace: Option<DynatraceConfig>,
+}
+
+impl Default for CmdbConfig {
+    fn default() -> Self {
+        Self {
+            agent_ingest: None,
+            stale_threshold_hours: default_cmdb_stale_hours(),
+            ignored_fields: Vec::new(),
+            dynatrace: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CmdbAgentIngestConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    pub secret: String,
+    #[serde(default = "default_entity_path")]
+    pub default_entity_path: String,
+    #[serde(default = "default_ingest_skew")]
+    pub max_skew_secs: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DynatraceConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    pub base_url: String,
+    pub api_token: String,
+    #[serde(default = "default_entity_path")]
+    pub default_entity_path: String,
+}
+
 impl AppConfig {
     pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
         let mut cfg = if let Some(p) = path {
@@ -338,6 +384,11 @@ impl AppConfig {
         }
         if let Ok(secret) = std::env::var("FERRUM_MAIL_INGEST_SECRET")
             && let Some(ingest) = cfg.mail.ingest.as_mut()
+        {
+            ingest.secret = secret;
+        }
+        if let Ok(secret) = std::env::var("FERRUM_CMDB_INGEST_SECRET")
+            && let Some(ingest) = cfg.cmdb.agent_ingest.as_mut()
         {
             ingest.secret = secret;
         }
@@ -464,6 +515,35 @@ impl AppConfig {
                 ));
             }
         }
+
+        // CMDB validation
+        if let Some(ingest) = &self.cmdb.agent_ingest
+            && ingest.enabled
+            && ingest.secret.len() < 16
+        {
+            return Err(ConfigError::Validation(
+                "cmdb.agent_ingest.secret must be at least 16 characters".into(),
+            ));
+        }
+        if self.cmdb.stale_threshold_hours <= 0 {
+            return Err(ConfigError::Validation(
+                "cmdb.stale_threshold_hours must be > 0".into(),
+            ));
+        }
+        if let Some(dt) = &self.cmdb.dynatrace
+            && dt.enabled
+        {
+            if !dt.base_url.starts_with("https://") {
+                return Err(ConfigError::Validation(
+                    "cmdb.dynatrace.base_url must start with https://".into(),
+                ));
+            }
+            if dt.api_token.trim().is_empty() {
+                return Err(ConfigError::Validation(
+                    "cmdb.dynatrace.api_token must not be empty".into(),
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -550,4 +630,8 @@ fn default_imap_mailbox() -> String {
 
 fn default_imap_poll() -> u64 {
     60
+}
+
+fn default_cmdb_stale_hours() -> i64 {
+    72
 }

@@ -9,9 +9,9 @@ use std::collections::BTreeSet;
 use chrono::{Duration, Utc};
 use ferrum_core::{Entity, EntityPath, Permission, Role};
 use ferrum_db::{
-    AttachmentRecord, AttachmentRepo, Database, EntityRepo, EntityScope, FollowupRecord,
-    OidcAssignmentInput, OidcUserUpsert, QuickView, TicketRecord, TicketRepo, TicketSearchFilter,
-    UserRecord, UserRepo,
+    AttachmentRecord, AttachmentRepo, CiItemRecord, CiRelationRecord, CiTypeRecord, CmdbRepo,
+    Database, DriftFindingRecord, EntityRepo, EntityScope, FollowupRecord, OidcAssignmentInput,
+    OidcUserUpsert, QuickView, TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo,
 };
 use uuid::Uuid;
 
@@ -449,4 +449,149 @@ pub async fn attachments_scenario(db: &Database) {
     let list = db.list_attachments_for_ticket(t.id).await.unwrap();
     assert_eq!(list.len(), 2);
     assert!(list.iter().any(|a| a.id == att2.id && a.is_private));
+}
+
+pub async fn cmdb_scenario(db: &Database) {
+    let sfx = Uuid::new_v4().simple().to_string();
+    let e = entity(db, None, &format!("cm{}", &sfx[..10])).await;
+    let u = user(db, &format!("cmdb_{}", &sfx[..8])).await;
+    let t = ticket(
+        db,
+        &e,
+        &u,
+        "CMDB linked incident",
+        "Database server unreachable",
+        "New",
+        "High",
+        None,
+    )
+    .await;
+    let now = Utc::now();
+
+    let server_slug = format!("srv_{}", &sfx[..6]);
+    let svc_slug = format!("svc_{}", &sfx[..6]);
+    db.upsert_ci_type(&CiTypeRecord {
+        slug: server_slug.clone(),
+        name: "Server".into(),
+        icon: "server".into(),
+        attribute_schema_json: r#"[{"name":"os","kind":"String","required":true}]"#.into(),
+        created_at: now,
+    })
+    .await
+    .unwrap();
+    db.upsert_ci_type(&CiTypeRecord {
+        slug: svc_slug.clone(),
+        name: "Business Service".into(),
+        icon: "briefcase".into(),
+        attribute_schema_json: "[]".into(),
+        created_at: now,
+    })
+    .await
+    .unwrap();
+
+    assert!(db.get_ci_type(&server_slug).await.unwrap().is_some());
+    assert!(db.list_ci_types().await.unwrap().len() >= 2);
+
+    let srv = CiItemRecord {
+        id: Uuid::new_v4(),
+        entity_id: e.id,
+        entity_path: e.path.as_str().to_string(),
+        ci_type_slug: server_slug.clone(),
+        name: "prd-db-01".into(),
+        external_key: format!("prd-db-01-{}.local", &sfx[..6]),
+        status: "Active".into(),
+        criticality: "Critical".into(),
+        attributes_json: r#"{"os":"Debian 12"}"#.into(),
+        last_seen_at: Some(now),
+        created_at: now,
+        updated_at: now,
+    };
+    let svc = CiItemRecord {
+        id: Uuid::new_v4(),
+        entity_id: e.id,
+        entity_path: e.path.as_str().to_string(),
+        ci_type_slug: svc_slug.clone(),
+        name: "ERP Billing".into(),
+        external_key: format!("erp-billing-{}", &sfx[..6]),
+        status: "Active".into(),
+        criticality: "Critical".into(),
+        attributes_json: "{}".into(),
+        last_seen_at: Some(now),
+        created_at: now,
+        updated_at: now,
+    };
+    db.create_ci(&srv).await.unwrap();
+    db.create_ci(&svc).await.unwrap();
+
+    let fetched = db
+        .get_ci_by_external_key(e.id, &srv.external_key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.id, srv.id);
+
+    let mut updated = fetched.clone();
+    updated.status = "Maintenance".into();
+    updated.updated_at = Utc::now();
+    db.update_ci(&updated).await.unwrap();
+    assert_eq!(
+        db.get_ci(srv.id).await.unwrap().unwrap().status,
+        "Maintenance"
+    );
+
+    let rel = CiRelationRecord {
+        id: Uuid::new_v4(),
+        source_ci_id: svc.id,
+        target_ci_id: srv.id,
+        relation_kind: "DependsOn".into(),
+        created_at: now,
+    };
+    db.create_ci_relation(&rel).await.unwrap();
+    // Duplicate relation is idempotent
+    db.create_ci_relation(&rel).await.unwrap();
+    assert!(
+        db.list_ci_relations()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == rel.id)
+    );
+
+    db.link_ticket_ci(t.id, srv.id, now).await.unwrap();
+    db.link_ticket_ci(t.id, srv.id, now).await.unwrap();
+    let linked_cis = db.list_cis_for_ticket(t.id).await.unwrap();
+    assert_eq!(linked_cis.len(), 1);
+    assert_eq!(linked_cis[0].id, srv.id);
+    let linked_tickets = db.list_ticket_ids_for_ci(srv.id).await.unwrap();
+    assert_eq!(linked_tickets, vec![t.id]);
+
+    let finding = DriftFindingRecord {
+        id: Uuid::new_v4(),
+        entity_id: e.id,
+        entity_path: e.path.as_str().to_string(),
+        ci_id: Some(srv.id),
+        external_key: srv.external_key.clone(),
+        ci_name: srv.name.clone(),
+        ci_type_slug: server_slug,
+        source: "glpi-agent-rs".into(),
+        drift_kind: "AttributeDrift".into(),
+        proposed_action: "UpdateAttributes".into(),
+        diff_json: r#"{"os":{"cmdb":"Debian 12","observed":"Debian 13"}}"#.into(),
+        status: "open".into(),
+        detected_at: now,
+        resolved_at: None,
+        resolved_by: None,
+    };
+    db.create_drift_finding(&finding).await.unwrap();
+    let open = db.list_drift_findings(Some("open")).await.unwrap();
+    assert!(open.iter().any(|f| f.id == finding.id));
+
+    let mut resolved = db.get_drift_finding(finding.id).await.unwrap().unwrap();
+    resolved.status = "approved".into();
+    resolved.resolved_at = Some(Utc::now());
+    resolved.resolved_by = Some(u.id);
+    db.update_drift_finding(&resolved).await.unwrap();
+    let reloaded = db.get_drift_finding(finding.id).await.unwrap().unwrap();
+    assert_eq!(reloaded.status, "approved");
+    assert_eq!(reloaded.resolved_by, Some(u.id));
 }

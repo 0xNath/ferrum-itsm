@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod attachments;
+pub mod cmdb;
 pub mod mail;
 pub mod middleware;
 pub mod oidc;
@@ -60,7 +61,15 @@ pub fn build_router(state: AppState) -> Router {
             "/tickets/{id}/attachments",
             post(attachments::upload_ticket_attachment),
         )
+        .route("/tickets/{id}/cis", post(cmdb::ticket_link_ci_form))
         .route("/attachments/{id}", get(attachments::download_attachment))
+        // CMDB SSR UI
+        .route("/cmdb", get(cmdb::cmdb_explorer_page))
+        .route("/cmdb/{id}", get(cmdb::cmdb_detail_page))
+        .route(
+            "/cmdb/drift/{id}/reconcile",
+            post(cmdb::cmdb_drift_reconcile_form),
+        )
         .route("/admin/audit", get(routes::audit_page))
         // REST JSON API
         .route("/api/v1/auth/login", post(routes::api_login))
@@ -76,6 +85,24 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/tickets/{id}/followups",
             get(routes::api_list_followups).post(routes::api_create_followup),
+        )
+        .route("/api/v1/tickets/{id}/cis", post(cmdb::api_link_ticket_ci))
+        // CMDB REST JSON API
+        .route(
+            "/api/v1/cmdb/cis",
+            get(cmdb::api_list_cis).post(cmdb::api_create_ci),
+        )
+        .route(
+            "/api/v1/cmdb/cis/{id}",
+            get(cmdb::api_get_ci).patch(cmdb::api_patch_ci),
+        )
+        .route("/api/v1/cmdb/relations", post(cmdb::api_create_relation))
+        .route("/api/v1/cmdb/cis/{id}/impact", get(cmdb::api_ci_impact))
+        .route("/api/v1/cmdb/ingest", post(cmdb::api_cmdb_ingest))
+        .route("/api/v1/cmdb/drift", get(cmdb::api_list_drift))
+        .route(
+            "/api/v1/cmdb/drift/{id}/reconcile",
+            post(cmdb::api_reconcile_drift),
         )
         .route("/api/v1/entities", get(routes::api_list_entities))
         .route("/api/v1/audit/verify", get(routes::api_verify_audit))

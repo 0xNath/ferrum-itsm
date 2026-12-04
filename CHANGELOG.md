@@ -3,6 +3,29 @@
 All notable changes to Ferrum ITSM will be documented in this file.
 Versioning follows Semantic Versioning (`0.x.y` during initial development; `1.0.0` reserved for production GA).
 
+## [0.3.0] - 2026-12-04
+
+Implements the Unified CMDB, Business-Service Impact Graph, Drift/Shadow IT Detection, and Live Agent Ingestion milestone from [docs/ROADMAP.md](docs/ROADMAP.md).
+
+### Added
+- **Unified CMDB Crate (`crates/ferrum-cmdb/`)**:
+  - Typed `CiType`, `CiItem`, and `CiRelation` (`RunsOn`, `DependsOn`, `OwnedBy`, `Impacts`, `ConnectsTo`) with strict JSON schema validation (`validate_attributes`) and 7 built-in CI types (`server`, `workstation`, `network_device`, `business_service`, `application`, `certificate`, `license`).
+  - Cycle-safe Business-Service Impact Graph (`ImpactGraph::compute_blast_radius`) returning impacted business services, highest criticality tier, exact dependency paths, and deterministic `0–100` impact score.
+  - Drift & Shadow IT Detection engine classifying `ShadowIt`, `GhostCi`, `AttributeDrift` (respecting `ignored_fields`), and `InSync` into explicit human-in-the-loop (HITL) `ReconciliationProposal`s (`CreateCi`, `UpdateAttributes`, `MarkRetired`, `Ignore`) — zero blind deletes.
+  - Read-only Dynatrace Entities API v2 adapter (`DynatraceClient`) with strict HTTPS + SSRF URL guard.
+  - Canonical `AgentTelemetryPayload` wire schema and constant-time HMAC-SHA256 + 300s anti-replay verification (`X-Ferrum-Agent-Signature`, `X-Ferrum-Agent-Timestamp`) documented in [docs/CMDB-PROTOCOL.md](docs/CMDB-PROTOCOL.md).
+  - `CmdbService` enforcing `AuthorizedContext` (`cmdb:read`, `cmdb:write`, `cmdb:reconcile`) + entity materialized-path isolation, tamper-evident SHA-256 audit entries (`cmdb.ci_created`, `cmdb.ci_updated`, `cmdb.relation_added`, `cmdb.drift_reconciled`, `cmdb.agent_ingested`, `cmdb.ticket_linked`), and RBAC-filtered `EventBus` domain events.
+- **Database Migrations (`0005_cmdb.sql` for SQLite & PostgreSQL 16)**:
+  - `ci_types`, `ci_items`, `ci_relations`, `ticket_cis`, and `cmdb_drift_findings` tables with `CmdbRepo` implemented and integration-tested on both `SqliteStore` and `PostgresStore`.
+- **CMDB REST API & Native Tabler SSR UI (`crates/ferrum-server/`)**:
+  - Gated cleanly behind `[modules] cmdb = true`.
+  - REST endpoints: `GET/POST /api/v1/cmdb/cis`, `GET/PATCH /api/v1/cmdb/cis/{id}`, `POST /api/v1/cmdb/relations`, `GET /api/v1/cmdb/cis/{id}/impact`, `POST /api/v1/cmdb/ingest`, `GET /api/v1/cmdb/drift`, `POST /api/v1/cmdb/drift/{id}/reconcile`, and `POST /api/v1/tickets/{id}/cis`.
+  - Strict-CSP SSR pages: `/cmdb` (CMDB Explorer + KPI cards + HITL Drift & Shadow IT queue), `/cmdb/{id}` (validated attributes, upstream/downstream dependencies, Business-Service Blast Radius card, linked tickets), and linked CIs + business-service impact badges on `/tickets/{id}`.
+  - Live Playwright screenshots (`docs/img/cmdb-explorer.png` and `docs/img/cmdb-detail.png`) and enriched `--seed-demo` CMDB dataset.
+
+### Changed
+- Configuration: added `[cmdb]`, `[cmdb.agent_ingest]`, and `[cmdb.dynatrace]` sections and enabled `[modules] cmdb = true` in `deploy/config.example.toml` (all defaults remain backwards-compatible for existing configs).
+
 ## [0.2.0] - 2026-12-04
 
 Completes Milestone 2 of [docs/ROADMAP-v0.2.md](docs/ROADMAP-v0.2.md).

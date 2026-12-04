@@ -9,8 +9,9 @@ use axum::http::header::{CONTENT_TYPE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use chrono::Utc;
+use ferrum_cmdb::{CiItem, CiListFilter, ImpactedService};
 use ferrum_core::auth::verify_password;
-use ferrum_core::{AuditEntry, AuthorizedContext, Entity, HashChain, Permission};
+use ferrum_core::{AuditEntry, AuthorizedContext, Entity, HashChain, ModuleId, Permission};
 use ferrum_db::{AttachmentRecord, AttachmentRepo, AuditRepo, EntityRepo, UserRepo};
 use ferrum_tickets::{
     CreateTicketInput, Followup, Impact, Priority, QuickView, SlaStatus, Ticket, TicketError,
@@ -202,6 +203,11 @@ struct TicketDetailTemplate {
     followups: Vec<Followup>,
     attachments: Vec<AttachmentRecord>,
     can_read_private: bool,
+    cmdb_enabled: bool,
+    linked_cis: Vec<CiItem>,
+    available_cis: Vec<CiItem>,
+    impact_score: u8,
+    impacted_services: Vec<ImpactedService>,
 }
 
 #[derive(Template)]
@@ -752,6 +758,40 @@ pub async fn ticket_detail_page(
         .into_iter()
         .filter(|a| !a.is_private || can_read_private)
         .collect();
+    let cmdb_enabled =
+        state.modules.is_enabled(ModuleId::Cmdb) && ctx.can_anywhere(Permission::CmdbRead);
+    let (linked_cis, impact_score, impacted_services, available_cis) = if cmdb_enabled {
+        let (linked, report) = state
+            .cmdb
+            .list_cis_for_ticket(&ctx, id)
+            .await
+            .unwrap_or_else(|_| {
+                (
+                    Vec::new(),
+                    ferrum_cmdb::BlastRadiusReport {
+                        root_ci_ids: Vec::new(),
+                        impacted_ci_ids: Vec::new(),
+                        impacted_business_services: Vec::new(),
+                        highest_criticality: ferrum_cmdb::Criticality::Low,
+                        dependency_paths: Vec::new(),
+                        impact_score: 0,
+                    },
+                )
+            });
+        let available = state
+            .cmdb
+            .list_cis(&ctx, &CiListFilter::default())
+            .await
+            .unwrap_or_default();
+        (
+            linked,
+            report.impact_score,
+            report.impacted_business_services,
+            available,
+        )
+    } else {
+        (Vec::new(), 0, Vec::new(), Vec::new())
+    };
     render_template(&TicketDetailTemplate {
         ticket,
         tto_sla: eval.tto_status.as_str().to_string(),
@@ -759,6 +799,11 @@ pub async fn ticket_detail_page(
         followups,
         attachments,
         can_read_private,
+        cmdb_enabled,
+        linked_cis,
+        available_cis,
+        impact_score,
+        impacted_services,
     })
 }
 

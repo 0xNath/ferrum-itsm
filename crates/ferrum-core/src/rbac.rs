@@ -26,6 +26,12 @@ pub enum Permission {
     AuditRead,
     #[serde(rename = "webhook:manage")]
     WebhookManage,
+    #[serde(rename = "cmdb:read")]
+    CmdbRead,
+    #[serde(rename = "cmdb:write")]
+    CmdbWrite,
+    #[serde(rename = "cmdb:reconcile")]
+    CmdbReconcile,
 }
 
 impl Permission {
@@ -39,6 +45,9 @@ impl Permission {
             Self::EntityAdmin => "entity:admin",
             Self::AuditRead => "audit:read",
             Self::WebhookManage => "webhook:manage",
+            Self::CmdbRead => "cmdb:read",
+            Self::CmdbWrite => "cmdb:write",
+            Self::CmdbReconcile => "cmdb:reconcile",
         }
     }
 
@@ -52,6 +61,9 @@ impl Permission {
             "entity:admin" => Some(Self::EntityAdmin),
             "audit:read" => Some(Self::AuditRead),
             "webhook:manage" => Some(Self::WebhookManage),
+            "cmdb:read" => Some(Self::CmdbRead),
+            "cmdb:write" => Some(Self::CmdbWrite),
+            "cmdb:reconcile" => Some(Self::CmdbReconcile),
             _ => None,
         }
     }
@@ -66,6 +78,9 @@ impl Permission {
             Self::EntityAdmin,
             Self::AuditRead,
             Self::WebhookManage,
+            Self::CmdbRead,
+            Self::CmdbWrite,
+            Self::CmdbReconcile,
         ])
     }
 }

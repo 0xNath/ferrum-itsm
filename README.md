@@ -9,9 +9,10 @@
 
 ## Highlights
 
-- **100% Greenfield**: Zero legacy SQL or PHP debt; clean Cargo workspace (`ferrum-core`, `ferrum-blobs`, `ferrum-mail`, `ferrum-db`, `ferrum-tickets`, `ferrum-webhooks`, `ferrum-server`).
+- **100% Greenfield**: Zero legacy SQL or PHP debt; clean Cargo workspace (`ferrum-core`, `ferrum-blobs`, `ferrum-mail`, `ferrum-db`, `ferrum-tickets`, `ferrum-cmdb`, `ferrum-webhooks`, `ferrum-server`).
 - **PostgreSQL + SQLite**: Run a single self-contained binary with embedded migrations on SQLite for instant evaluation/edge deployments, or PostgreSQL 16+ for production.
-- **Hierarchical Entities & Type-Safe RBAC**: Materialized paths (`/root/corp/fr/`), granular permissions (`ticket:read`, `ticket:write`, `ticket:assign`, `ticket:read_private`, `change:approve`, `entity:admin`, `audit:read`, `webhook:manage`) enforced at the type boundary via `AuthorizedContext`.
+- **Hierarchical Entities & Type-Safe RBAC**: Materialized paths (`/root/corp/fr/`), granular permissions (`ticket:read`, `ticket:write`, `ticket:assign`, `ticket:read_private`, `change:approve`, `entity:admin`, `audit:read`, `webhook:manage`, `cmdb:read`, `cmdb:write`, `cmdb:reconcile`) enforced at the type boundary via `AuthorizedContext`.
+- **Unified CMDB & Business-Service Impact Graph (`ferrum-cmdb`)**: Schema-validated typed CIs (`server`, `workstation`, `network_device`, `business_service`, `application`, `certificate`, `license`), cycle-safe BFS blast-radius analysis (`0–100` impact score), HMAC-SHA256 `glpi-agent-rs` telemetry ingestion (`POST /api/v1/cmdb/ingest`), read-only SSRF-guarded Dynatrace Entities API v2 adapter, and zero-blind-delete HITL Drift / Shadow IT reconciliation sealed in the SHA-256 audit chain.
 - **ITIL Core**: Incidents, Requests, and Changes with explicit state transitions, ITIL Impact x Urgency priority matrix, deterministic business-hours SLA engine (TTO/TTR + pause-on-Pending), and strictly isolated public/private followups.
 - **Pluggable `BlobStore` & Zero-Egress `SecretGuard`**: Content-addressed SHA-256 local storage (or S3/MinIO with pure-Rust AWS SigV4) paired with an offline pure-Rust scanner that detects/redacts/blocks IBANs, payment cards, French NIR (including Corsican `2A`/`2B`), API tokens, private keys, and connection strings across tickets, followups, emails, and text attachments.
 - **Email Gateway (`ferrum-mail`)**: Outbound SMTP over TLS with deterministic RFC 5322 threading (`Message-ID`, `In-Reply-To`, `References`), private-note isolation, pure-Rust MIME/RFC 2047 parser, strict OOO/auto-reply anti-loop guard, HMAC-SHA256 `POST /api/v1/mail/ingest`, and TLS-enforced IMAP collector.
@@ -37,6 +38,12 @@ Captured from a live `ferrum-itsm --seed-demo` instance:
 
 ### Tamper-Evident Audit Hash Chain (`/admin/audit`)
 ![Audit Hash Chain](docs/img/audit-chain.png)
+
+### CMDB Explorer & HITL Drift / Shadow IT Queue (`/cmdb`)
+![CMDB Explorer](docs/img/cmdb-explorer.png)
+
+### CI Detail & Business-Service Blast Radius (`/cmdb/{id}`)
+![CMDB Detail](docs/img/cmdb-detail.png)
 
 ## 1-Binary Quickstart
 
@@ -70,6 +77,8 @@ FERRUM_SESSION_SECRET=$(openssl rand -hex 32) \
 
 ## Documentation
 
+- [Long-Term Roadmap](docs/ROADMAP.md)
+- [CMDB Native Agent Protocol](docs/CMDB-PROTOCOL.md)
 - [Roadmap v0.2](docs/ROADMAP-v0.2.md)
 - [Architecture Decision Record (ADR)](docs/ARCHITECTURE.md)
 - [Security Policy](docs/SECURITY.md)

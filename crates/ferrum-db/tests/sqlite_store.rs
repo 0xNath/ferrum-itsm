@@ -21,3 +21,9 @@ async fn sqlite_attachments_and_mail_lookups() {
     let db = Database::connect("sqlite::memory:", 1).await.unwrap();
     common::attachments_scenario(&db).await;
 }
+
+#[tokio::test]
+async fn sqlite_cmdb_roundtrip() {
+    let db = Database::connect("sqlite::memory:", 1).await.unwrap();
+    common::cmdb_scenario(&db).await;
+}

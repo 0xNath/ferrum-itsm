@@ -389,3 +389,25 @@ body {
   color: #94a3b8;
   font-size: 0.85rem;
 }
+
+/* --- v0.3: CMDB badges, HITL actions & impact cards --- */
+.badge-medium {
+  background: #e0f2fe;
+  color: #075985;
+}
+
+.badge-low {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.impact-card {
+  border-left: 4px solid var(--tblr-primary);
+}

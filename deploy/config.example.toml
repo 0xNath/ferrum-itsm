@@ -46,7 +46,7 @@ session_ttl_hours = 12
 [modules]
 tickets = true
 webhooks = true
-cmdb = false
+cmdb = true
 workflows = false
 knowledge_base = false
 sovereign_ai = false
@@ -102,6 +102,26 @@ policy = "redact"
 # mailbox = "INBOX"
 # poll_interval_secs = 60
 # require_tls = true  # strictly enforced; plaintext IMAP is rejected
+# default_entity_path = "/root/corp/fr/"
+
+[cmdb]
+# Active CIs unseen beyond this threshold are flagged as GhostCi (HITL MarkRetired, never deleted)
+stale_threshold_hours = 72
+# Optional attribute names excluded from drift comparison (e.g. ephemeral ports)
+ignored_fields = []
+
+# [cmdb.agent_ingest]
+# enabled = true
+# # Override in production with FERRUM_CMDB_INGEST_SECRET (>= 16 chars)
+# secret = "change-me-to-a-32-byte-agent-hmac-secret"
+# default_entity_path = "/root/corp/fr/"
+# max_skew_secs = 300
+
+# [cmdb.dynatrace]
+# enabled = false
+# # Strict HTTPS + SSRF guard enforced (public https:// Dynatrace tenants only)
+# base_url = "https://abc12345.live.dynatrace.com"
+# api_token = "dt0c01.change-me"
 # default_entity_path = "/root/corp/fr/"
 
 # [[webhooks]]

@@ -18,6 +18,7 @@ axum.workspace = true
 chrono.workspace = true
 clap.workspace = true
 ferrum-blobs = { path = "../ferrum-blobs" }
+ferrum-cmdb = { path = "../ferrum-cmdb" }
 ferrum-core = { path = "../ferrum-core" }
 ferrum-db = { path = "../ferrum-db" }
 ferrum-mail = { path = "../ferrum-mail" }

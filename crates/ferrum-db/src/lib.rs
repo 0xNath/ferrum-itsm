@@ -8,14 +8,16 @@ pub mod repo;
 pub mod sqlite;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ferrum_core::{AuditEntry, Entity, Role, RoleAssignment};
 use uuid::Uuid;
 
 pub use postgres::PostgresStore;
 pub use repo::{
-    AttachmentRecord, AttachmentRepo, AuditRepo, DbError, EntityRepo, EntityScope, FollowupRecord,
-    NewAuditEntry, OidcAssignmentInput, OidcUpsertOutcome, OidcUserUpsert, QuickView, TicketRecord,
-    TicketRepo, TicketSearchFilter, UserRecord, UserRepo, search_tokens,
+    AttachmentRecord, AttachmentRepo, AuditRepo, CiItemRecord, CiRelationRecord, CiTypeRecord,
+    CmdbRepo, DbError, DriftFindingRecord, EntityRepo, EntityScope, FollowupRecord, NewAuditEntry,
+    OidcAssignmentInput, OidcUpsertOutcome, OidcUserUpsert, QuickView, TicketRecord, TicketRepo,
+    TicketSearchFilter, UserRecord, UserRepo, search_tokens,
 };
 pub use sqlite::SqliteStore;
 
@@ -269,6 +271,140 @@ impl AuditRepo for Database {
         match self {
             Self::Sqlite(s) => s.list_audit_entries().await,
             Self::Postgres(p) => p.list_audit_entries().await,
+        }
+    }
+}
+
+#[async_trait]
+impl CmdbRepo for Database {
+    async fn upsert_ci_type(&self, ci_type: &CiTypeRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.upsert_ci_type(ci_type).await,
+            Self::Postgres(p) => p.upsert_ci_type(ci_type).await,
+        }
+    }
+
+    async fn get_ci_type(&self, slug: &str) -> Result<Option<CiTypeRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_ci_type(slug).await,
+            Self::Postgres(p) => p.get_ci_type(slug).await,
+        }
+    }
+
+    async fn list_ci_types(&self) -> Result<Vec<CiTypeRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_ci_types().await,
+            Self::Postgres(p) => p.list_ci_types().await,
+        }
+    }
+
+    async fn create_ci(&self, ci: &CiItemRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.create_ci(ci).await,
+            Self::Postgres(p) => p.create_ci(ci).await,
+        }
+    }
+
+    async fn get_ci(&self, id: Uuid) -> Result<Option<CiItemRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_ci(id).await,
+            Self::Postgres(p) => p.get_ci(id).await,
+        }
+    }
+
+    async fn get_ci_by_external_key(
+        &self,
+        entity_id: Uuid,
+        external_key: &str,
+    ) -> Result<Option<CiItemRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_ci_by_external_key(entity_id, external_key).await,
+            Self::Postgres(p) => p.get_ci_by_external_key(entity_id, external_key).await,
+        }
+    }
+
+    async fn list_cis(&self) -> Result<Vec<CiItemRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_cis().await,
+            Self::Postgres(p) => p.list_cis().await,
+        }
+    }
+
+    async fn update_ci(&self, ci: &CiItemRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.update_ci(ci).await,
+            Self::Postgres(p) => p.update_ci(ci).await,
+        }
+    }
+
+    async fn create_ci_relation(&self, rel: &CiRelationRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.create_ci_relation(rel).await,
+            Self::Postgres(p) => p.create_ci_relation(rel).await,
+        }
+    }
+
+    async fn list_ci_relations(&self) -> Result<Vec<CiRelationRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_ci_relations().await,
+            Self::Postgres(p) => p.list_ci_relations().await,
+        }
+    }
+
+    async fn link_ticket_ci(
+        &self,
+        ticket_id: Uuid,
+        ci_id: Uuid,
+        linked_at: DateTime<Utc>,
+    ) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.link_ticket_ci(ticket_id, ci_id, linked_at).await,
+            Self::Postgres(p) => p.link_ticket_ci(ticket_id, ci_id, linked_at).await,
+        }
+    }
+
+    async fn list_cis_for_ticket(&self, ticket_id: Uuid) -> Result<Vec<CiItemRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_cis_for_ticket(ticket_id).await,
+            Self::Postgres(p) => p.list_cis_for_ticket(ticket_id).await,
+        }
+    }
+
+    async fn list_ticket_ids_for_ci(&self, ci_id: Uuid) -> Result<Vec<Uuid>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_ticket_ids_for_ci(ci_id).await,
+            Self::Postgres(p) => p.list_ticket_ids_for_ci(ci_id).await,
+        }
+    }
+
+    async fn create_drift_finding(&self, finding: &DriftFindingRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.create_drift_finding(finding).await,
+            Self::Postgres(p) => p.create_drift_finding(finding).await,
+        }
+    }
+
+    async fn get_drift_finding(&self, id: Uuid) -> Result<Option<DriftFindingRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_drift_finding(id).await,
+            Self::Postgres(p) => p.get_drift_finding(id).await,
+        }
+    }
+
+    async fn list_drift_findings(
+        &self,
+        status: Option<&str>,
+    ) -> Result<Vec<DriftFindingRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_drift_findings(status).await,
+            Self::Postgres(p) => p.list_drift_findings(status).await,
+        }
+    }
+
+    async fn update_drift_finding(&self, finding: &DriftFindingRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.update_drift_finding(finding).await,
+            Self::Postgres(p) => p.update_drift_finding(finding).await,
         }
     }
 }

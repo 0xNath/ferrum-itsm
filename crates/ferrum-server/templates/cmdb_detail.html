@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% block title %}{{ name }} - CMDB Detail - Ferrum ITSM{% endblock %}
+{% block content %}
+<div class="card">
+  <p class="muted"><a href="/cmdb">&larr; Back to CMDB Explorer</a></p>
+  <h1 class="card-title">{{ name }} <span class="badge">{{ ci_type_slug }}</span></h1>
+  <p class="mono">
+    ID: {{ ci_id }} |
+    External Key: {{ external_key }} |
+    Entity: {{ entity_path }} |
+    Status: <span class="badge {{ status_class }}">{{ status }}</span> |
+    Criticality: <span class="badge {{ crit_class }}">{{ criticality }}</span> |
+    Last Seen: {{ last_seen }}
+  </p>
+</div>
+
+<div class="card impact-card">
+  <h2 class="card-title">Business-Service Blast Radius</h2>
+  <div class="kpi-row">
+    <div class="kpi">
+      <div class="kpi-label">Impact Score</div>
+      <div class="kpi-value">{{ impact_score }} / 100</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Highest Criticality</div>
+      <div class="kpi-value"><span class="badge {{ highest_crit_class }}">{{ highest_criticality }}</span></div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Impacted Business Services</div>
+      <div class="kpi-value">{{ impacted_services.len() }}</div>
+    </div>
+  </div>
+  {% if impacted_services.is_empty() %}
+  <p class="muted">No downstream business services are currently impacted by this CI.</p>
+  {% else %}
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Business Service</th>
+        <th>Criticality</th>
+        <th>Hops</th>
+        <th>Impact Propagation Path</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for svc in impacted_services %}
+      <tr>
+        <td><a href="/cmdb/{{ svc.ci_id }}"><strong>{{ svc.name }}</strong></a></td>
+        <td><span class="badge badge-critical">{{ svc.criticality }}</span></td>
+        <td>{{ svc.depth }}</td>
+        <td class="mono">{% for step in svc.path %}{% if !loop.first %} &rarr; {% endif %}{{ step }}{% endfor %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if !dependency_paths.is_empty() %}
+  <p class="muted">All downstream propagation paths:</p>
+  <ul>
+    {% for p in dependency_paths %}
+    <li class="mono">{{ p }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <h2 class="card-title">Validated Attributes</h2>
+    {% if attributes.is_empty() %}
+    <p class="muted">No attributes recorded.</p>
+    {% else %}
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Attribute</th>
+          <th>Value</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for attr in attributes %}
+        <tr>
+          <td class="mono">{{ attr.key }}</td>
+          <td class="mono">{{ attr.value }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">Dependencies</h2>
+    <h3>Upstream (depends on / runs on)</h3>
+    {% if upstream.is_empty() %}
+    <p class="muted">None.</p>
+    {% else %}
+    <ul>
+      {% for rel in upstream %}
+      <li>
+        <span class="badge">{{ rel.relation_kind }}</span>
+        <a href="/cmdb/{{ rel.peer_ci_id }}"><strong>{{ rel.peer_name }}</strong></a>
+        <span class="muted">({{ rel.peer_type_slug }}, {{ rel.peer_criticality }})</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+
+    <h3>Downstream (impacted by this CI)</h3>
+    {% if downstream.is_empty() %}
+    <p class="muted">None.</p>
+    {% else %}
+    <ul>
+      {% for rel in downstream %}
+      <li>
+        <span class="badge">{{ rel.relation_kind }}</span>
+        <a href="/cmdb/{{ rel.peer_ci_id }}"><strong>{{ rel.peer_name }}</strong></a>
+        <span class="muted">({{ rel.peer_type_slug }}, {{ rel.peer_criticality }})</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <h2 class="card-title">Linked Tickets &amp; Changes</h2>
+  {% if linked_tickets.is_empty() %}
+  <p class="muted">No tickets or changes are currently linked to this CI.</p>
+  {% else %}
+  <table class="table">
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Title</th>
+        <th>Kind</th>
+        <th>Priority</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for t in linked_tickets %}
+      <tr>
+        <td><a href="/tickets/{{ t.id }}">#{{ t.number }}</a></td>
+        <td><a href="/tickets/{{ t.id }}">{{ t.title }}</a></td>
+        <td><span class="badge">{{ t.kind }}</span></td>
+        <td><span class="badge">{{ t.priority }}</span></td>
+        <td><span class="badge">{{ t.status }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endblock %}

@@ -60,6 +60,12 @@ pub fn event_visible_to(ctx: &AuthorizedContext, event: &DomainEvent) -> bool {
         DomainEvent::TicketCreated { .. }
         | DomainEvent::TicketUpdated { .. }
         | DomainEvent::TicketSlaBreached { .. } => ctx.can(Permission::TicketRead, &path),
+        DomainEvent::CmdbCiCreated { .. }
+        | DomainEvent::CmdbCiUpdated { .. }
+        | DomainEvent::CmdbRelationAdded { .. }
+        | DomainEvent::CmdbDriftDetected { .. }
+        | DomainEvent::CmdbDriftReconciled { .. }
+        | DomainEvent::CmdbAgentIngested { .. } => ctx.can(Permission::CmdbRead, &path),
     }
 }
 

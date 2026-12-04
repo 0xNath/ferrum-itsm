@@ -30,6 +30,44 @@
     </form>
   </div>
 
+  {% if cmdb_enabled %}
+  <div class="card impact-card">
+    <h2 class="card-title">Linked Configuration Items &amp; Business-Service Impact</h2>
+    {% if !impacted_services.is_empty() %}
+    <div class="pill-tabs">
+      <span class="badge badge-critical">Impact Score: {{ impact_score }} / 100</span>
+      {% for svc in impacted_services %}
+      <a class="badge badge-high" href="/cmdb/{{ svc.ci_id }}">Business Service: {{ svc.name }} ({{ svc.criticality }})</a>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if linked_cis.is_empty() %}
+    <p class="muted">No CIs linked to this ticket yet.</p>
+    {% else %}
+    <ul>
+      {% for ci in linked_cis %}
+      <li>
+        <a href="/cmdb/{{ ci.id }}"><strong>{{ ci.name }}</strong></a>
+        <span class="badge">{{ ci.ci_type_slug }}</span>
+        <span class="badge badge-high">{{ ci.criticality }}</span>
+        <span class="mono muted">({{ ci.external_key }})</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if !available_cis.is_empty() %}
+    <form class="toolbar" method="post" action="/tickets/{{ ticket.id }}/cis">
+      <select class="form-control" name="ci_id" required>
+        {% for ci in available_cis %}
+        <option value="{{ ci.id }}">{{ ci.name }} ({{ ci.ci_type_slug }} - {{ ci.criticality }})</option>
+        {% endfor %}
+      </select>
+      <button class="btn btn-primary" type="submit">Link CI</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+
   <div class="card">
     <h2 class="card-title">Live Timeline</h2>
     <ul id="live-events"></ul>

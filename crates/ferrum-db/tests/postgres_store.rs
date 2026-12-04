@@ -166,3 +166,10 @@ async fn postgres_attachments_and_mail_lookups() {
         common::attachments_scenario(&db).await;
     }
 }
+
+#[tokio::test]
+async fn postgres_cmdb_roundtrip() {
+    if let Some(db) = pg_db("postgres cmdb").await {
+        common::cmdb_scenario(&db).await;
+    }
+}

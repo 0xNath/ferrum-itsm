@@ -50,6 +50,48 @@ pub enum DomainEvent {
         action: String,
         occurred_at: DateTime<Utc>,
     },
+    CmdbCiCreated {
+        ci_id: Uuid,
+        entity_path: String,
+        ci_type_slug: String,
+        name: String,
+        occurred_at: DateTime<Utc>,
+    },
+    CmdbCiUpdated {
+        ci_id: Uuid,
+        entity_path: String,
+        name: String,
+        status: String,
+        occurred_at: DateTime<Utc>,
+    },
+    CmdbRelationAdded {
+        relation_id: Uuid,
+        source_ci_id: Uuid,
+        target_ci_id: Uuid,
+        relation_kind: String,
+        entity_path: String,
+        occurred_at: DateTime<Utc>,
+    },
+    CmdbDriftDetected {
+        finding_id: Uuid,
+        entity_path: String,
+        drift_kind: String,
+        external_key: String,
+        occurred_at: DateTime<Utc>,
+    },
+    CmdbDriftReconciled {
+        finding_id: Uuid,
+        entity_path: String,
+        action: String,
+        occurred_at: DateTime<Utc>,
+    },
+    CmdbAgentIngested {
+        agent_id: String,
+        entity_path: String,
+        external_key: String,
+        drift_count: usize,
+        occurred_at: DateTime<Utc>,
+    },
 }
 
 impl DomainEvent {
@@ -60,7 +102,13 @@ impl DomainEvent {
             | Self::TicketFollowupAdded { entity_path, .. }
             | Self::TicketSlaBreached { entity_path, .. }
             | Self::PresenceChanged { entity_path, .. }
-            | Self::AuditRecorded { entity_path, .. } => entity_path,
+            | Self::AuditRecorded { entity_path, .. }
+            | Self::CmdbCiCreated { entity_path, .. }
+            | Self::CmdbCiUpdated { entity_path, .. }
+            | Self::CmdbRelationAdded { entity_path, .. }
+            | Self::CmdbDriftDetected { entity_path, .. }
+            | Self::CmdbDriftReconciled { entity_path, .. }
+            | Self::CmdbAgentIngested { entity_path, .. } => entity_path,
         }
     }
 
@@ -72,6 +120,12 @@ impl DomainEvent {
             Self::TicketSlaBreached { .. } => "ticket.sla_breached",
             Self::PresenceChanged { .. } => "presence.changed",
             Self::AuditRecorded { .. } => "audit.recorded",
+            Self::CmdbCiCreated { .. } => "cmdb.ci_created",
+            Self::CmdbCiUpdated { .. } => "cmdb.ci_updated",
+            Self::CmdbRelationAdded { .. } => "cmdb.relation_added",
+            Self::CmdbDriftDetected { .. } => "cmdb.drift_detected",
+            Self::CmdbDriftReconciled { .. } => "cmdb.drift_reconciled",
+            Self::CmdbAgentIngested { .. } => "cmdb.agent_ingested",
         }
     }
 

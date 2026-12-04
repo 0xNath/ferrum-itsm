@@ -11,11 +11,11 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use uuid::Uuid;
 
 use crate::repo::{
-    AttachmentRecord, AttachmentRepo, AuditRepo, DbError, EntityRepo, FollowupRecord,
-    NewAuditEntry, OidcAssignmentInput, OidcUpsertOutcome, OidcUserUpsert, QuickView,
-    SSO_PASSWORD_MARKER, TERMINAL_STATUSES, TicketRecord, TicketRepo, TicketSearchFilter,
-    UserRecord, UserRepo, parse_permissions_json, sanitize_username, search_tokens,
-    serialize_permissions_json,
+    AttachmentRecord, AttachmentRepo, AuditRepo, CiItemRecord, CiRelationRecord, CiTypeRecord,
+    CmdbRepo, DbError, DriftFindingRecord, EntityRepo, FollowupRecord, NewAuditEntry,
+    OidcAssignmentInput, OidcUpsertOutcome, OidcUserUpsert, QuickView, SSO_PASSWORD_MARKER,
+    TERMINAL_STATUSES, TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo,
+    parse_permissions_json, sanitize_username, search_tokens, serialize_permissions_json,
 };
 
 static SQLITE_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/sqlite");
@@ -853,5 +853,357 @@ fn row_to_attachment(r: sqlx::sqlite::SqliteRow) -> Result<AttachmentRecord, DbE
         is_private: r.try_get::<i64, _>("is_private")? != 0,
         redacted_count: r.try_get::<i64, _>("redacted_count")? as i32,
         created_at: parse_dt(r.try_get::<String, _>("created_at")?.as_str())?,
+    })
+}
+
+#[async_trait]
+impl CmdbRepo for SqliteStore {
+    async fn upsert_ci_type(&self, ci_type: &CiTypeRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO ci_types (slug, name, icon, attribute_schema_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(slug) DO UPDATE SET
+                name = excluded.name,
+                icon = excluded.icon,
+                attribute_schema_json = excluded.attribute_schema_json",
+        )
+        .bind(&ci_type.slug)
+        .bind(&ci_type.name)
+        .bind(&ci_type.icon)
+        .bind(&ci_type.attribute_schema_json)
+        .bind(ci_type.created_at.to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_ci_type(&self, slug: &str) -> Result<Option<CiTypeRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT slug, name, icon, attribute_schema_json, created_at
+             FROM ci_types WHERE slug = ?1",
+        )
+        .bind(slug)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_ci_type).transpose()
+    }
+
+    async fn list_ci_types(&self) -> Result<Vec<CiTypeRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT slug, name, icon, attribute_schema_json, created_at
+             FROM ci_types ORDER BY slug ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_ci_type).collect()
+    }
+
+    async fn create_ci(&self, ci: &CiItemRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO ci_items (
+                id, entity_id, entity_path, ci_type_slug, name, external_key,
+                status, criticality, attributes_json, last_seen_at, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        )
+        .bind(ci.id.to_string())
+        .bind(ci.entity_id.to_string())
+        .bind(&ci.entity_path)
+        .bind(&ci.ci_type_slug)
+        .bind(&ci.name)
+        .bind(&ci.external_key)
+        .bind(&ci.status)
+        .bind(&ci.criticality)
+        .bind(&ci.attributes_json)
+        .bind(ci.last_seen_at.map(|d| d.to_rfc3339()))
+        .bind(ci.created_at.to_rfc3339())
+        .bind(ci.updated_at.to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_ci(&self, id: Uuid) -> Result<Option<CiItemRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, entity_id, entity_path, ci_type_slug, name, external_key,
+                    status, criticality, attributes_json, last_seen_at, created_at, updated_at
+             FROM ci_items WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_ci_item).transpose()
+    }
+
+    async fn get_ci_by_external_key(
+        &self,
+        entity_id: Uuid,
+        external_key: &str,
+    ) -> Result<Option<CiItemRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, entity_id, entity_path, ci_type_slug, name, external_key,
+                    status, criticality, attributes_json, last_seen_at, created_at, updated_at
+             FROM ci_items WHERE entity_id = ?1 AND external_key = ?2",
+        )
+        .bind(entity_id.to_string())
+        .bind(external_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_ci_item).transpose()
+    }
+
+    async fn list_cis(&self) -> Result<Vec<CiItemRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, entity_id, entity_path, ci_type_slug, name, external_key,
+                    status, criticality, attributes_json, last_seen_at, created_at, updated_at
+             FROM ci_items ORDER BY name ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_ci_item).collect()
+    }
+
+    async fn update_ci(&self, ci: &CiItemRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE ci_items
+             SET name = ?1, status = ?2, criticality = ?3, attributes_json = ?4,
+                 last_seen_at = ?5, updated_at = ?6
+             WHERE id = ?7",
+        )
+        .bind(&ci.name)
+        .bind(&ci.status)
+        .bind(&ci.criticality)
+        .bind(&ci.attributes_json)
+        .bind(ci.last_seen_at.map(|d| d.to_rfc3339()))
+        .bind(ci.updated_at.to_rfc3339())
+        .bind(ci.id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn create_ci_relation(&self, rel: &CiRelationRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO ci_relations (id, source_ci_id, target_ci_id, relation_kind, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(source_ci_id, target_ci_id, relation_kind) DO NOTHING",
+        )
+        .bind(rel.id.to_string())
+        .bind(rel.source_ci_id.to_string())
+        .bind(rel.target_ci_id.to_string())
+        .bind(&rel.relation_kind)
+        .bind(rel.created_at.to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn list_ci_relations(&self) -> Result<Vec<CiRelationRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, source_ci_id, target_ci_id, relation_kind, created_at
+             FROM ci_relations ORDER BY created_at ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_ci_relation).collect()
+    }
+
+    async fn link_ticket_ci(
+        &self,
+        ticket_id: Uuid,
+        ci_id: Uuid,
+        linked_at: DateTime<Utc>,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO ticket_cis (ticket_id, ci_id, linked_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(ticket_id, ci_id) DO NOTHING",
+        )
+        .bind(ticket_id.to_string())
+        .bind(ci_id.to_string())
+        .bind(linked_at.to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn list_cis_for_ticket(&self, ticket_id: Uuid) -> Result<Vec<CiItemRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT c.id, c.entity_id, c.entity_path, c.ci_type_slug, c.name, c.external_key,
+                    c.status, c.criticality, c.attributes_json, c.last_seen_at, c.created_at,
+                    c.updated_at
+             FROM ci_items c
+             INNER JOIN ticket_cis tc ON tc.ci_id = c.id
+             WHERE tc.ticket_id = ?1
+             ORDER BY c.name ASC",
+        )
+        .bind(ticket_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_ci_item).collect()
+    }
+
+    async fn list_ticket_ids_for_ci(&self, ci_id: Uuid) -> Result<Vec<Uuid>, DbError> {
+        let rows = sqlx::query(
+            "SELECT ticket_id FROM ticket_cis WHERE ci_id = ?1 ORDER BY linked_at DESC",
+        )
+        .bind(ci_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|r| parse_uuid(r.try_get::<String, _>("ticket_id")?.as_str()))
+            .collect()
+    }
+
+    async fn create_drift_finding(&self, finding: &DriftFindingRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO cmdb_drift_findings (
+                id, entity_id, entity_path, ci_id, external_key, ci_name, ci_type_slug,
+                source, drift_kind, proposed_action, diff_json, status,
+                detected_at, resolved_at, resolved_by
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        )
+        .bind(finding.id.to_string())
+        .bind(finding.entity_id.to_string())
+        .bind(&finding.entity_path)
+        .bind(finding.ci_id.map(|u| u.to_string()))
+        .bind(&finding.external_key)
+        .bind(&finding.ci_name)
+        .bind(&finding.ci_type_slug)
+        .bind(&finding.source)
+        .bind(&finding.drift_kind)
+        .bind(&finding.proposed_action)
+        .bind(&finding.diff_json)
+        .bind(&finding.status)
+        .bind(finding.detected_at.to_rfc3339())
+        .bind(finding.resolved_at.map(|d| d.to_rfc3339()))
+        .bind(finding.resolved_by.map(|u| u.to_string()))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_drift_finding(&self, id: Uuid) -> Result<Option<DriftFindingRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, entity_id, entity_path, ci_id, external_key, ci_name, ci_type_slug,
+                    source, drift_kind, proposed_action, diff_json, status,
+                    detected_at, resolved_at, resolved_by
+             FROM cmdb_drift_findings WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_drift_finding).transpose()
+    }
+
+    async fn list_drift_findings(
+        &self,
+        status: Option<&str>,
+    ) -> Result<Vec<DriftFindingRecord>, DbError> {
+        let rows = if let Some(st) = status {
+            sqlx::query(
+                "SELECT id, entity_id, entity_path, ci_id, external_key, ci_name, ci_type_slug,
+                        source, drift_kind, proposed_action, diff_json, status,
+                        detected_at, resolved_at, resolved_by
+                 FROM cmdb_drift_findings WHERE status = ?1 ORDER BY detected_at DESC",
+            )
+            .bind(st)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT id, entity_id, entity_path, ci_id, external_key, ci_name, ci_type_slug,
+                        source, drift_kind, proposed_action, diff_json, status,
+                        detected_at, resolved_at, resolved_by
+                 FROM cmdb_drift_findings ORDER BY detected_at DESC",
+            )
+            .fetch_all(&self.pool)
+            .await?
+        };
+        rows.into_iter().map(row_to_drift_finding).collect()
+    }
+
+    async fn update_drift_finding(&self, finding: &DriftFindingRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE cmdb_drift_findings
+             SET ci_id = ?1, status = ?2, resolved_at = ?3, resolved_by = ?4
+             WHERE id = ?5",
+        )
+        .bind(finding.ci_id.map(|u| u.to_string()))
+        .bind(&finding.status)
+        .bind(finding.resolved_at.map(|d| d.to_rfc3339()))
+        .bind(finding.resolved_by.map(|u| u.to_string()))
+        .bind(finding.id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+fn row_to_ci_type(r: sqlx::sqlite::SqliteRow) -> Result<CiTypeRecord, DbError> {
+    Ok(CiTypeRecord {
+        slug: r.try_get("slug")?,
+        name: r.try_get("name")?,
+        icon: r.try_get("icon")?,
+        attribute_schema_json: r.try_get("attribute_schema_json")?,
+        created_at: parse_dt(r.try_get::<String, _>("created_at")?.as_str())?,
+    })
+}
+
+fn row_to_ci_item(r: sqlx::sqlite::SqliteRow) -> Result<CiItemRecord, DbError> {
+    Ok(CiItemRecord {
+        id: parse_uuid(r.try_get::<String, _>("id")?.as_str())?,
+        entity_id: parse_uuid(r.try_get::<String, _>("entity_id")?.as_str())?,
+        entity_path: r.try_get("entity_path")?,
+        ci_type_slug: r.try_get("ci_type_slug")?,
+        name: r.try_get("name")?,
+        external_key: r.try_get("external_key")?,
+        status: r.try_get("status")?,
+        criticality: r.try_get("criticality")?,
+        attributes_json: r.try_get("attributes_json")?,
+        last_seen_at: r
+            .try_get::<Option<String>, _>("last_seen_at")?
+            .map(|s| parse_dt(&s))
+            .transpose()?,
+        created_at: parse_dt(r.try_get::<String, _>("created_at")?.as_str())?,
+        updated_at: parse_dt(r.try_get::<String, _>("updated_at")?.as_str())?,
+    })
+}
+
+fn row_to_ci_relation(r: sqlx::sqlite::SqliteRow) -> Result<CiRelationRecord, DbError> {
+    Ok(CiRelationRecord {
+        id: parse_uuid(r.try_get::<String, _>("id")?.as_str())?,
+        source_ci_id: parse_uuid(r.try_get::<String, _>("source_ci_id")?.as_str())?,
+        target_ci_id: parse_uuid(r.try_get::<String, _>("target_ci_id")?.as_str())?,
+        relation_kind: r.try_get("relation_kind")?,
+        created_at: parse_dt(r.try_get::<String, _>("created_at")?.as_str())?,
+    })
+}
+
+fn row_to_drift_finding(r: sqlx::sqlite::SqliteRow) -> Result<DriftFindingRecord, DbError> {
+    Ok(DriftFindingRecord {
+        id: parse_uuid(r.try_get::<String, _>("id")?.as_str())?,
+        entity_id: parse_uuid(r.try_get::<String, _>("entity_id")?.as_str())?,
+        entity_path: r.try_get("entity_path")?,
+        ci_id: r
+            .try_get::<Option<String>, _>("ci_id")?
+            .map(|s| parse_uuid(&s))
+            .transpose()?,
+        external_key: r.try_get("external_key")?,
+        ci_name: r.try_get("ci_name")?,
+        ci_type_slug: r.try_get("ci_type_slug")?,
+        source: r.try_get("source")?,
+        drift_kind: r.try_get("drift_kind")?,
+        proposed_action: r.try_get("proposed_action")?,
+        diff_json: r.try_get("diff_json")?,
+        status: r.try_get("status")?,
+        detected_at: parse_dt(r.try_get::<String, _>("detected_at")?.as_str())?,
+        resolved_at: r
+            .try_get::<Option<String>, _>("resolved_at")?
+            .map(|s| parse_dt(&s))
+            .transpose()?,
+        resolved_by: r
+            .try_get::<Option<String>, _>("resolved_by")?
+            .map(|s| parse_uuid(&s))
+            .transpose()?,
     })
 }

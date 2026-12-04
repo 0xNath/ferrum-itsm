@@ -42,7 +42,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let cli = Cli::parse();
-    let config = AppConfig::load(cli.config.as_deref())?;
+    let mut config = AppConfig::load(cli.config.as_deref())?;
+    if cli.seed_demo && cli.config.is_none() {
+        config.modules.cmdb = true;
+    }
 
     if cli.check {
         println!(
@@ -64,6 +67,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let allow_private = config.security.allow_private_webhooks_dev;
 
     let state = AppState::new(config, db);
+
+    if state.modules.is_enabled(ModuleId::Cmdb) {
+        state.cmdb.seed_builtin_types().await?;
+    }
 
     if cli.seed_demo {
         seed_demo(&state).await?;

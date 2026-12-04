@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}CMDB Explorer - Ferrum ITSM{% endblock %}
+{% block content %}
+<div class="kpi-row">
+  <div class="kpi">
+    <div class="kpi-label">Total CIs</div>
+    <div class="kpi-value">{{ total_cis }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Business Services</div>
+    <div class="kpi-value">{{ business_services }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Open Drift / Shadow IT</div>
+    <div class="kpi-value">{{ open_drift_count }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">CMDB Health</div>
+    <div class="kpi-value">{{ health_pct }}%</div>
+  </div>
+</div>
+
+<div class="card">
+  <h1 class="card-title">Configuration Items (CMDB Explorer)</h1>
+  <form class="toolbar" method="get" action="/cmdb">
+    <select class="form-control" name="ci_type">
+      <option value="">All CI Types</option>
+      {% for t in ci_types %}
+      <option value="{{ t }}" {% if filter_type == *t %}selected{% endif %}>{{ t }}</option>
+      {% endfor %}
+    </select>
+    <select class="form-control" name="criticality">
+      <option value="">All Criticalities</option>
+      <option value="Critical" {% if filter_criticality == "Critical" %}selected{% endif %}>Critical</option>
+      <option value="High" {% if filter_criticality == "High" %}selected{% endif %}>High</option>
+      <option value="Medium" {% if filter_criticality == "Medium" %}selected{% endif %}>Medium</option>
+      <option value="Low" {% if filter_criticality == "Low" %}selected{% endif %}>Low</option>
+    </select>
+    <select class="form-control" name="status">
+      <option value="">All Statuses</option>
+      <option value="Active" {% if filter_status == "Active" %}selected{% endif %}>Active</option>
+      <option value="Maintenance" {% if filter_status == "Maintenance" %}selected{% endif %}>Maintenance</option>
+      <option value="Retired" {% if filter_status == "Retired" %}selected{% endif %}>Retired</option>
+      <option value="ShadowIt" {% if filter_status == "ShadowIt" %}selected{% endif %}>ShadowIt</option>
+    </select>
+    <button class="btn btn-primary" type="submit">Filter</button>
+    <a class="btn btn-secondary" href="/cmdb">Reset</a>
+  </form>
+
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Type</th>
+        <th>External Key</th>
+        <th>Entity</th>
+        <th>Criticality</th>
+        <th>Status</th>
+        <th>Last Seen</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% if cis.is_empty() %}
+      <tr>
+        <td colspan="7" class="muted">No configuration items match the current filter.</td>
+      </tr>
+      {% else %}
+      {% for ci in cis %}
+      <tr>
+        <td><a href="/cmdb/{{ ci.id }}"><strong>{{ ci.name }}</strong></a></td>
+        <td><span class="badge">{{ ci.ci_type_slug }}</span></td>
+        <td class="mono">{{ ci.external_key }}</td>
+        <td class="mono">{{ ci.entity_path }}</td>
+        <td><span class="badge {{ ci.crit_class }}">{{ ci.criticality }}</span></td>
+        <td><span class="badge {{ ci.status_class }}">{{ ci.status }}</span></td>
+        <td class="muted">{{ ci.last_seen }}</td>
+      </tr>
+      {% endfor %}
+      {% endif %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2 class="card-title">Drift &amp; Shadow IT Reconciliation Queue (HITL)</h2>
+  <p class="muted">Live telemetry from <code>glpi-agent-rs</code> and read-only Dynatrace discovery is never blindly applied or deleted. Review and explicitly approve or dismiss each proposal below; every decision is sealed in the SHA-256 audit hash chain.</p>
+  {% if drift_findings.is_empty() %}
+  <div class="alert alert-success">All configuration items are in sync. Zero open drift or Shadow IT findings.</div>
+  {% else %}
+  <table class="table">
+    <thead>
+      <tr>
+        <th>CI / Host</th>
+        <th>Kind</th>
+        <th>Proposed Action</th>
+        <th>Source</th>
+        <th>Diff / Observed Details</th>
+        <th>Detected</th>
+        <th>HITL Decision</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for f in drift_findings %}
+      <tr>
+        <td>
+          <strong>{{ f.ci_name }}</strong><br>
+          <span class="mono muted">{{ f.external_key }} ({{ f.ci_type_slug }})</span><br>
+          <span class="mono muted">{{ f.entity_path }}</span>
+        </td>
+        <td><span class="badge badge-critical">{{ f.drift_kind }}</span></td>
+        <td><span class="badge badge-high">{{ f.proposed_action }}</span></td>
+        <td class="mono">{{ f.source }}</td>
+        <td class="mono">{{ f.diff_summary }}</td>
+        <td class="muted">{{ f.detected_at }}</td>
+        <td>
+          {% if can_reconcile %}
+          <div class="inline-actions">
+            <form method="post" action="/cmdb/drift/{{ f.id }}/reconcile">
+              <input type="hidden" name="decision" value="approve">
+              <button class="btn btn-primary" type="submit">Approve &amp; Apply</button>
+            </form>
+            <form method="post" action="/cmdb/drift/{{ f.id }}/reconcile">
+              <input type="hidden" name="decision" value="dismiss">
+              <button class="btn btn-secondary" type="submit">Dismiss</button>
+            </form>
+          </div>
+          {% else %}
+          <span class="muted">Requires cmdb:reconcile</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endblock %}

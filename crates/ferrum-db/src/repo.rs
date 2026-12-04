@@ -84,6 +84,59 @@ pub struct AttachmentRecord {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CiTypeRecord {
+    pub slug: String,
+    pub name: String,
+    pub icon: String,
+    pub attribute_schema_json: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CiItemRecord {
+    pub id: Uuid,
+    pub entity_id: Uuid,
+    pub entity_path: String,
+    pub ci_type_slug: String,
+    pub name: String,
+    pub external_key: String,
+    pub status: String,
+    pub criticality: String,
+    pub attributes_json: String,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CiRelationRecord {
+    pub id: Uuid,
+    pub source_ci_id: Uuid,
+    pub target_ci_id: Uuid,
+    pub relation_kind: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriftFindingRecord {
+    pub id: Uuid,
+    pub entity_id: Uuid,
+    pub entity_path: String,
+    pub ci_id: Option<Uuid>,
+    pub external_key: String,
+    pub ci_name: String,
+    pub ci_type_slug: String,
+    pub source: String,
+    pub drift_kind: String,
+    pub proposed_action: String,
+    pub diff_json: String,
+    pub status: String,
+    pub detected_at: DateTime<Utc>,
+    pub resolved_at: Option<DateTime<Utc>>,
+    pub resolved_by: Option<Uuid>,
+}
+
 /// Quick views of the technician console.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum QuickView {
@@ -276,6 +329,43 @@ pub trait AttachmentRepo: Send + Sync {
 pub trait AuditRepo: Send + Sync {
     async fn append_audit(&self, entry: NewAuditEntry) -> Result<AuditEntry, DbError>;
     async fn list_audit_entries(&self) -> Result<Vec<AuditEntry>, DbError>;
+}
+
+#[async_trait]
+pub trait CmdbRepo: Send + Sync {
+    async fn upsert_ci_type(&self, ci_type: &CiTypeRecord) -> Result<(), DbError>;
+    async fn get_ci_type(&self, slug: &str) -> Result<Option<CiTypeRecord>, DbError>;
+    async fn list_ci_types(&self) -> Result<Vec<CiTypeRecord>, DbError>;
+
+    async fn create_ci(&self, ci: &CiItemRecord) -> Result<(), DbError>;
+    async fn get_ci(&self, id: Uuid) -> Result<Option<CiItemRecord>, DbError>;
+    async fn get_ci_by_external_key(
+        &self,
+        entity_id: Uuid,
+        external_key: &str,
+    ) -> Result<Option<CiItemRecord>, DbError>;
+    async fn list_cis(&self) -> Result<Vec<CiItemRecord>, DbError>;
+    async fn update_ci(&self, ci: &CiItemRecord) -> Result<(), DbError>;
+
+    async fn create_ci_relation(&self, rel: &CiRelationRecord) -> Result<(), DbError>;
+    async fn list_ci_relations(&self) -> Result<Vec<CiRelationRecord>, DbError>;
+
+    async fn link_ticket_ci(
+        &self,
+        ticket_id: Uuid,
+        ci_id: Uuid,
+        linked_at: DateTime<Utc>,
+    ) -> Result<(), DbError>;
+    async fn list_cis_for_ticket(&self, ticket_id: Uuid) -> Result<Vec<CiItemRecord>, DbError>;
+    async fn list_ticket_ids_for_ci(&self, ci_id: Uuid) -> Result<Vec<Uuid>, DbError>;
+
+    async fn create_drift_finding(&self, finding: &DriftFindingRecord) -> Result<(), DbError>;
+    async fn get_drift_finding(&self, id: Uuid) -> Result<Option<DriftFindingRecord>, DbError>;
+    async fn list_drift_findings(
+        &self,
+        status: Option<&str>,
+    ) -> Result<Vec<DriftFindingRecord>, DbError>;
+    async fn update_drift_finding(&self, finding: &DriftFindingRecord) -> Result<(), DbError>;
 }
 
 pub fn parse_permissions_json(json: &str) -> Result<BTreeSet<Permission>, DbError> {
