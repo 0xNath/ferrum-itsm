@@ -9,9 +9,12 @@
 
 ## Highlights
 
-- **100% Greenfield**: Zero legacy SQL or PHP debt; clean Cargo workspace (`ferrum-core`, `ferrum-blobs`, `ferrum-mail`, `ferrum-db`, `ferrum-tickets`, `ferrum-cmdb`, `ferrum-workflows`, `ferrum-kb`, `ferrum-ai`, `ferrum-webhooks`, `ferrum-server`).
+- **100% Greenfield**: Zero legacy SQL or PHP debt; clean Cargo workspace (`ferrum-core`, `ferrum-blobs`, `ferrum-mail`, `ferrum-db`, `ferrum-tickets`, `ferrum-cmdb`, `ferrum-workflows`, `ferrum-kb`, `ferrum-ai`, `ferrum-vault`, `ferrum-siem`, `ferrum-webhooks`, `ferrum-server`).
 - **PostgreSQL + SQLite**: Run a single self-contained binary with embedded migrations on SQLite for instant evaluation/edge deployments, or PostgreSQL 16+ for production.
-- **Hierarchical Entities & Type-Safe RBAC**: Materialized paths (`/root/corp/fr/`), granular permissions (`ticket:read`, `ticket:write`, `ticket:assign`, `ticket:read_private`, `change:approve`, `entity:admin`, `audit:read`, `webhook:manage`, `cmdb:read`, `cmdb:write`, `cmdb:reconcile`, `workflow:read`, `workflow:manage`, `project:manage`, `kb:read`, `kb:write`, `kb:read_internal`, `ai:use`, `ai:finops_read`) enforced at the type boundary via `AuthorizedContext`.
+- **Hierarchical Entities & Type-Safe RBAC**: Materialized paths (`/root/corp/fr/`), granular permissions (`ticket:read`, `ticket:write`, `ticket:assign`, `ticket:read_private`, `change:approve`, `entity:admin`, `audit:read`, `webhook:manage`, `cmdb:read`, `cmdb:write`, `cmdb:reconcile`, `workflow:read`, `workflow:manage`, `project:manage`, `kb:read`, `kb:write`, `kb:read_internal`, `ai:use`, `ai:finops_read`, `vault:read`, `vault:write`, `vault:approve`, `siem:read`, `siem:manage`) enforced at the type boundary via `AuthorizedContext`.
+- **Multi-Node HA `EventBus` (`Valkey` & `NATS`)**: Pure-Rust `ValkeyEventBus` (RESP2/RESP3 `PUBLISH`/`SUBSCRIBE` over TCP or rustls TLS) and `NatsEventBus` (NATS `PUB`/`SUB`/`PING`/`PONG` over TCP or rustls TLS) with automatic reconnect and `tls_required = true` enforcement rejecting non-loopback plaintext URLs in `--check`.
+- **Ephemeral AEAD Vault & 2-Person Break-Glass (`ferrum-vault`)**: Module-gated behind `[modules] vault = true`; pure-Rust `XChaCha20Poly1305` + HKDF-SHA256 per-secret keys, unique 192-bit nonces, AAD bound to `(secret_id, entity_path)`, atomic burn-after-reading (second read always returns `410 Gone`), strict 2-person break-glass dual custody forbidding self-approval (`vault:approve`), zero-plaintext rotation tracker, and zero-plaintext SHA-256 audit trail.
+- **Compliance-Mapped SIEM & Legal Hold (`ferrum-siem`)**: Module-gated behind `[modules] siem = true`; maps every audit event to **NIS2** (Art. 21.2), **ISO/IEC 27001:2022** (Annex A.5/A.8), and **SOC 2** (CC6/CC7/CC8) controls, unconditionally scrubs every outbound record with `SecretGuard`, exports JSON / CEF / RFC 5424 Syslog / Dynatrace Grail Log Ingest JSON, enforces immutable Legal Holds blocking premature purge, and ships SSRF-guarded `HttpSink`, `SyslogSink`, and `JsonlFileSink`.
 - **Knowledge Base & Self-Service Deflection (`ferrum-kb`)**: Versioned `Public` & `Internal` Markdown articles with revision history, mandatory `SecretGuard` public-leak shield, local zero-egress text extraction, and ACL-first native FTS deflection (`SQLite FTS5` / `PostgreSQL tsvector` + GIN) wired directly into `/portal`.
 - **Native Sovereign Hybrid AI Copilot & FinOps (`ferrum-ai`)**: Zero-sidecar AI module gated via `[modules] sovereign_ai = true` with local Ollama/vLLM + HTTPS-enforced cloud OpenAI-compatible support, per-entity **Sovereign Lock** circuit breaker (strict fail-closed, zero cloud failover), **ACL-Before-LLM** hybrid BM25 + pure-Rust cosine vector RAG with Reciprocal Rank Fusion (standard PostgreSQL 16 compatible, optional `pgvector` upgrade path), ACL-scoped LRU+TTL prompt cache, FinOps monthly caps (80% warn / 100% block) + OWASP-safe CSV export, native Axum SSE streaming (`/api/v1/ai/copilot/stream`), and AI Workflow DAG Designer (`/workflows`).
 - **Dynamic Forms, DAG Workflow Engine & Project Stage-Gates (`ferrum-workflows`)**: Pure-Rust Kahn-validated DAG engine with zero-`eval` typed expression AST (`==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, `in`, `contains`), deterministic dry-run simulator & interactive SVG visual designer (`/workflows`, built purely via `document.createElementNS` under strict CSP), N-of-M parallel quorum with anti-self-approval & SLA escalation, entity-scoped Change Freeze Windows & deterministic CMDB-aware Change Risk Scorer (`0–100`), HITL-gated outbound n8n webhooks, Self-Service Dynamic Forms (`/forms`), and Project Stage-Gate Governance (`/projects`).
@@ -59,6 +62,12 @@ Captured from a live `ferrum-itsm --seed-demo` instance:
 
 ### AI FinOps & Sovereign Governance Dashboard (`/admin/finops`)
 ![AI FinOps & Sovereign Governance Dashboard](docs/img/finops-dashboard.png)
+
+### Ephemeral AEAD Vault & 2-Person Break-Glass Workbench (`/vault`)
+![Ephemeral Vault & 2-Person Break-Glass Workbench](docs/img/vault-workbench.png)
+
+### Unified SIEM & NIS2 / ISO 27001 / SOC 2 Compliance Dashboard (`/admin/siem`)
+![SIEM & Compliance Dashboard](docs/img/siem-compliance.png)
 
 ## 1-Binary Quickstart
 

@@ -187,3 +187,10 @@ async fn postgres_kb_ai_roundtrip() {
         common::kb_ai_scenario(&db).await;
     }
 }
+
+#[tokio::test]
+async fn postgres_vault_siem_roundtrip() {
+    if let Some(db) = pg_db("postgres vault_siem").await {
+        common::vault_siem_scenario(&db).await;
+    }
+}

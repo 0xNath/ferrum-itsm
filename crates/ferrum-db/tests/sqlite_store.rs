@@ -39,3 +39,9 @@ async fn sqlite_kb_ai_roundtrip() {
     let db = Database::connect("sqlite::memory:", 1).await.unwrap();
     common::kb_ai_scenario(&db).await;
 }
+
+#[tokio::test]
+async fn sqlite_vault_siem_roundtrip() {
+    let db = Database::connect("sqlite::memory:", 1).await.unwrap();
+    common::vault_siem_scenario(&db).await;
+}

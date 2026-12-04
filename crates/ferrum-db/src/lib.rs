@@ -18,9 +18,10 @@ pub use repo::{
     CiItemRecord, CiRelationRecord, CiTypeRecord, CmdbRepo, DbError, DriftFindingRecord,
     EntityRepo, EntityScope, FollowupRecord, FormDefinitionRecord, FreezeWindowRecord,
     KbArticleRecord, KbRepo, KbRevisionRecord, KbSearchFilter, NewAuditEntry, OidcAssignmentInput,
-    OidcUpsertOutcome, OidcUserUpsert, ProjectRecord, QuickView, TicketRecord, TicketRepo,
-    TicketSearchFilter, UserRecord, UserRepo, WorkflowApprovalRecord, WorkflowDefinitionRecord,
-    WorkflowInstanceRecord, WorkflowRepo, search_tokens,
+    OidcUpsertOutcome, OidcUserUpsert, ProjectRecord, QuickView, SiemLegalHoldRecord, SiemRepo,
+    TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo, VaultRepo,
+    VaultSecretRecord, WorkflowApprovalRecord, WorkflowDefinitionRecord, WorkflowInstanceRecord,
+    WorkflowRepo, search_tokens,
 };
 pub use sqlite::SqliteStore;
 
@@ -695,6 +696,91 @@ impl AiRepo for Database {
         match self {
             Self::Sqlite(s) => s.list_ai_usage(since).await,
             Self::Postgres(p) => p.list_ai_usage(since).await,
+        }
+    }
+}
+
+#[async_trait]
+impl VaultRepo for Database {
+    async fn create_vault_secret(&self, rec: &VaultSecretRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.create_vault_secret(rec).await,
+            Self::Postgres(p) => p.create_vault_secret(rec).await,
+        }
+    }
+
+    async fn get_vault_secret(&self, id: Uuid) -> Result<Option<VaultSecretRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_vault_secret(id).await,
+            Self::Postgres(p) => p.get_vault_secret(id).await,
+        }
+    }
+
+    async fn list_vault_secrets(
+        &self,
+        scopes: &[EntityScope],
+    ) -> Result<Vec<VaultSecretRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_vault_secrets(scopes).await,
+            Self::Postgres(p) => p.list_vault_secrets(scopes).await,
+        }
+    }
+
+    async fn approve_vault_secret(
+        &self,
+        id: Uuid,
+        approver_id: Uuid,
+        approved_at: DateTime<Utc>,
+    ) -> Result<bool, DbError> {
+        match self {
+            Self::Sqlite(s) => s.approve_vault_secret(id, approver_id, approved_at).await,
+            Self::Postgres(p) => p.approve_vault_secret(id, approver_id, approved_at).await,
+        }
+    }
+
+    async fn burn_vault_secret(
+        &self,
+        id: Uuid,
+        burned_by: Uuid,
+        burned_at: DateTime<Utc>,
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.burn_vault_secret(id, burned_by, burned_at).await,
+            Self::Postgres(p) => p.burn_vault_secret(id, burned_by, burned_at).await,
+        }
+    }
+}
+
+#[async_trait]
+impl SiemRepo for Database {
+    async fn place_legal_hold(&self, hold: &SiemLegalHoldRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.place_legal_hold(hold).await,
+            Self::Postgres(p) => p.place_legal_hold(hold).await,
+        }
+    }
+
+    async fn remove_legal_hold(&self, audit_seq: i64) -> Result<bool, DbError> {
+        match self {
+            Self::Sqlite(s) => s.remove_legal_hold(audit_seq).await,
+            Self::Postgres(p) => p.remove_legal_hold(audit_seq).await,
+        }
+    }
+
+    async fn get_legal_hold(&self, audit_seq: i64) -> Result<Option<SiemLegalHoldRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_legal_hold(audit_seq).await,
+            Self::Postgres(p) => p.get_legal_hold(audit_seq).await,
+        }
+    }
+
+    async fn list_legal_holds(
+        &self,
+        scopes: &[EntityScope],
+    ) -> Result<Vec<SiemLegalHoldRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_legal_holds(scopes).await,
+            Self::Postgres(p) => p.list_legal_holds(scopes).await,
         }
     }
 }

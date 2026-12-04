@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}SIEM &amp; Compliance Dashboard - Ferrum ITSM{% endblock %}
+{% block content %}
+<div class="kpi-row">
+  <div class="kpi">
+    <div class="kpi-label">SHA-256 Audit Hash Chain</div>
+    <div class="kpi-value">
+      {% if chain_valid %}
+      <span class="badge sla-ontrack">VERIFIED ({{ total_events }} entries)</span>
+      {% else %}
+      <span class="badge sla-breached">TAMPER DETECTED</span>
+      {% endif %}
+    </div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Compliance Control Mapping</div>
+    <div class="kpi-value">{{ coverage_pct }}% ({{ nis2_count }} NIS2 · {{ iso27001_count }} ISO · {{ soc2_count }} SOC2)</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Active Legal Holds</div>
+    <div class="kpi-value">{{ legal_hold_count }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">HA EventBus / Retention</div>
+    <div class="kpi-value mono">{{ bus_backend }} · {{ retention_default_days }}d / {{ retention_security_days }}d</div>
+  </div>
+</div>
+
+{% if let Some(err) = chain_error %}
+<div class="card alert-danger">
+  <strong>Hash Chain Integrity Error:</strong> {{ err }}
+</div>
+{% endif %}
+
+<div class="grid-3">
+  <div class="card">
+    <h2 class="card-title">NIS2 Directive (Art. 21.2)</h2>
+    <p class="muted">{{ nis2_count }} active controls evidenced by the tamper-evident hash chain.</p>
+    <ul class="compact-list">
+      {% for c in nis2_controls %}
+      <li><span class="badge badge-sovereign">{{ c }}</span></li>
+      {% endfor %}
+    </ul>
+  </div>
+  <div class="card">
+    <h2 class="card-title">ISO/IEC 27001:2022</h2>
+    <p class="muted">{{ iso27001_count }} Annex A.5 &amp; A.8 controls continuously logged.</p>
+    <ul class="compact-list">
+      {% for c in iso27001_controls %}
+      <li><span class="badge badge-medium">{{ c }}</span></li>
+      {% endfor %}
+    </ul>
+  </div>
+  <div class="card">
+    <h2 class="card-title">SOC 2 Trust Services</h2>
+    <p class="muted">{{ soc2_count }} CC6 / CC7 / CC8 criteria mapped with SecretGuard scrubbing.</p>
+    <ul class="compact-list">
+      {% for c in soc2_controls %}
+      <li><span class="badge sla-ontrack">{{ c }}</span></li>
+      {% endfor %}
+    </ul>
+  </div>
+</div>
+
+<div class="card">
+  <div class="wf-header">
+    <div>
+      <h1 class="card-title">Unconditionally Scrubbed SIEM Export &amp; Live Preview</h1>
+      <p class="muted">Every outbound record passes through <code>SecretGuard</code> redaction before serialization. Preview or download in JSON, CEF, RFC 5424 Syslog, or Dynatrace Grail Log Ingest JSON.</p>
+    </div>
+    <div class="inline-actions">
+      <a class="btn btn-secondary" href="/admin/siem?preview=json">Preview JSON</a>
+      <a class="btn btn-secondary" href="/admin/siem?preview=cef">Preview CEF</a>
+      <a class="btn btn-secondary" href="/admin/siem?preview=syslog">Preview RFC 5424</a>
+      <a class="btn btn-secondary" href="/admin/siem?preview=grail">Preview Dynatrace Grail</a>
+      <a class="btn btn-primary" href="/api/v1/siem/export?format={{ preview_format }}">Download {{ preview_format }}</a>
+    </div>
+  </div>
+  <pre class="code-preview">{{ preview_body }}</pre>
+</div>
+
+<div class="card">
+  <h2 class="card-title">Compliance-Enriched Audit Trail &amp; Immutable Legal Hold Governance</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Seq</th>
+        <th>Timestamp (UTC)</th>
+        <th>Entity</th>
+        <th>Action</th>
+        <th>Compliance Controls</th>
+        <th>SHA-256</th>
+        <th>Legal Hold</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in records %}
+      <tr>
+        <td class="mono">#{{ r.seq }}</td>
+        <td class="mono muted">{{ r.created_at }}</td>
+        <td class="mono">{{ r.entity_path }}</td>
+        <td>
+          <span class="badge">{{ r.action }}</span>
+          {% if r.redacted_count > 0 %}
+          <span class="badge sla-atrisk">Scrubbed: {{ r.redacted_count }}</span>
+          {% endif %}
+        </td>
+        <td>
+          <span class="badge badge-sovereign">{{ r.nis2_badge }}</span>
+          <span class="badge badge-medium">{{ r.iso_badge }}</span>
+          <span class="badge sla-ontrack">{{ r.soc2_badge }}</span>
+        </td>
+        <td class="mono muted">{{ r.hash_short }}…</td>
+        <td>
+          {% if r.legal_hold %}
+          <span class="badge sla-breached" title="{{ r.legal_hold_reason }}">LEGAL HOLD</span>
+          {% if can_manage %}
+          <form method="post" action="/admin/siem/legal-hold" class="inline-form">
+            <input type="hidden" name="audit_seq" value="{{ r.seq }}">
+            <input type="hidden" name="action" value="release">
+            <button class="btn btn-ghost" type="submit">Release</button>
+          </form>
+          {% endif %}
+          {% else %}
+          {% if can_manage %}
+          <form method="post" action="/admin/siem/legal-hold" class="inline-form">
+            <input type="hidden" name="audit_seq" value="{{ r.seq }}">
+            <input type="hidden" name="action" value="place">
+            <input type="hidden" name="reason" value="NIS2 / ISO 27001 investigation hold">
+            <button class="btn btn-secondary" type="submit">Place Hold</button>
+          </form>
+          {% else %}
+          <span class="muted">Standard ({{ retention_default_days }}d)</span>
+          {% endif %}
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

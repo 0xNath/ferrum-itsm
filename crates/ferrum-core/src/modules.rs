@@ -13,6 +13,8 @@ pub enum ModuleId {
     Workflows,
     KnowledgeBase,
     SovereignAi,
+    Vault,
+    Siem,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -77,6 +77,14 @@ pub fn event_visible_to(ctx: &AuthorizedContext, event: &DomainEvent) -> bool {
                 || ctx.can(Permission::ChangeApprove, &path)
                 || ctx.can(Permission::ProjectManage, &path)
         }
+        DomainEvent::VaultSecretCreated { .. }
+        | DomainEvent::VaultSecretApproved { .. }
+        | DomainEvent::VaultSecretBurned { .. } => {
+            ctx.can(Permission::VaultRead, &path) || ctx.can(Permission::VaultApprove, &path)
+        }
+        DomainEvent::SiemLegalHoldPlaced { .. } => {
+            ctx.can(Permission::SiemRead, &path) || ctx.can(Permission::AuditRead, &path)
+        }
     }
 }
 

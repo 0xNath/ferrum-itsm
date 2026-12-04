@@ -14,9 +14,10 @@ use crate::repo::{
     EntityRepo, EntityScope, FollowupRecord, FormDefinitionRecord, FreezeWindowRecord,
     KbArticleRecord, KbRepo, KbRevisionRecord, KbSearchFilter, NewAuditEntry, OidcAssignmentInput,
     OidcUpsertOutcome, OidcUserUpsert, ProjectRecord, QuickView, SSO_PASSWORD_MARKER,
-    TERMINAL_STATUSES, TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo,
-    WorkflowApprovalRecord, WorkflowDefinitionRecord, WorkflowInstanceRecord, WorkflowRepo,
-    parse_permissions_json, sanitize_username, search_tokens, serialize_permissions_json,
+    SiemLegalHoldRecord, SiemRepo, TERMINAL_STATUSES, TicketRecord, TicketRepo, TicketSearchFilter,
+    UserRecord, UserRepo, VaultRepo, VaultSecretRecord, WorkflowApprovalRecord,
+    WorkflowDefinitionRecord, WorkflowInstanceRecord, WorkflowRepo, parse_permissions_json,
+    sanitize_username, search_tokens, serialize_permissions_json,
 };
 
 static POSTGRES_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/postgres");
@@ -1989,5 +1990,214 @@ impl AiRepo for PostgresStore {
                 .await?
         };
         rows.into_iter().map(row_to_ai_usage).collect()
+    }
+}
+
+fn row_to_vault_secret(r: sqlx::postgres::PgRow) -> Result<VaultSecretRecord, DbError> {
+    Ok(VaultSecretRecord {
+        id: r.try_get("id")?,
+        entity_id: r.try_get("entity_id")?,
+        entity_path: r.try_get("entity_path")?,
+        label: r.try_get("label")?,
+        linked_ticket_id: r.try_get("linked_ticket_id")?,
+        linked_ci_id: r.try_get("linked_ci_id")?,
+        owner_id: r.try_get("owner_id")?,
+        ciphertext: r.try_get("ciphertext")?,
+        nonce: r.try_get("nonce")?,
+        require_second_approver: r.try_get("require_second_approver")?,
+        approved_by: r.try_get("approved_by")?,
+        approved_at: r.try_get("approved_at")?,
+        burned_by: r.try_get("burned_by")?,
+        burned_at: r.try_get("burned_at")?,
+        expires_at: r.try_get("expires_at")?,
+        rotation_due_at: r.try_get("rotation_due_at")?,
+        created_at: r.try_get("created_at")?,
+    })
+}
+
+fn row_to_legal_hold(r: sqlx::postgres::PgRow) -> Result<SiemLegalHoldRecord, DbError> {
+    Ok(SiemLegalHoldRecord {
+        audit_seq: r.try_get("audit_seq")?,
+        entity_path: r.try_get("entity_path")?,
+        reason: r.try_get("reason")?,
+        placed_by: r.try_get("placed_by")?,
+        created_at: r.try_get("created_at")?,
+    })
+}
+
+#[async_trait]
+impl VaultRepo for PostgresStore {
+    async fn create_vault_secret(&self, rec: &VaultSecretRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO vault_secrets (
+                id, entity_id, entity_path, label, linked_ticket_id, linked_ci_id,
+                owner_id, ciphertext, nonce, require_second_approver,
+                approved_by, approved_at, burned_by, burned_at,
+                expires_at, rotation_due_at, created_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+        )
+        .bind(rec.id)
+        .bind(rec.entity_id)
+        .bind(&rec.entity_path)
+        .bind(&rec.label)
+        .bind(rec.linked_ticket_id)
+        .bind(rec.linked_ci_id)
+        .bind(rec.owner_id)
+        .bind(&rec.ciphertext)
+        .bind(&rec.nonce)
+        .bind(rec.require_second_approver)
+        .bind(rec.approved_by)
+        .bind(rec.approved_at)
+        .bind(rec.burned_by)
+        .bind(rec.burned_at)
+        .bind(rec.expires_at)
+        .bind(rec.rotation_due_at)
+        .bind(rec.created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_vault_secret(&self, id: Uuid) -> Result<Option<VaultSecretRecord>, DbError> {
+        let row = sqlx::query("SELECT * FROM vault_secrets WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(row_to_vault_secret).transpose()
+    }
+
+    async fn list_vault_secrets(
+        &self,
+        scopes: &[EntityScope],
+    ) -> Result<Vec<VaultSecretRecord>, DbError> {
+        if scopes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut qb = QueryBuilder::<Postgres>::new("SELECT a.* FROM vault_secrets a WHERE ");
+        push_pg_scope_clause(&mut qb, scopes);
+        qb.push(" ORDER BY a.created_at DESC");
+        let rows = qb.build().fetch_all(&self.pool).await?;
+        rows.into_iter().map(row_to_vault_secret).collect()
+    }
+
+    async fn approve_vault_secret(
+        &self,
+        id: Uuid,
+        approver_id: Uuid,
+        approved_at: DateTime<Utc>,
+    ) -> Result<bool, DbError> {
+        let res = sqlx::query(
+            "UPDATE vault_secrets
+                SET approved_by = $1, approved_at = $2
+              WHERE id = $3
+                AND require_second_approver = TRUE
+                AND approved_by IS NULL
+                AND burned_at IS NULL
+                AND owner_id != $1",
+        )
+        .bind(approver_id)
+        .bind(approved_at)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    async fn burn_vault_secret(
+        &self,
+        id: Uuid,
+        burned_by: Uuid,
+        burned_at: DateTime<Utc>,
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
+            "SELECT ciphertext, nonce FROM vault_secrets
+              WHERE id = $1
+                AND burned_at IS NULL
+                AND ciphertext IS NOT NULL
+                AND nonce IS NOT NULL
+              FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let Some(r) = row else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        let ct: Vec<u8> = r.try_get("ciphertext")?;
+        let nonce: Vec<u8> = r.try_get("nonce")?;
+
+        let res = sqlx::query(
+            "UPDATE vault_secrets
+                SET ciphertext = NULL, nonce = NULL, burned_by = $1, burned_at = $2
+              WHERE id = $3 AND burned_at IS NULL",
+        )
+        .bind(burned_by)
+        .bind(burned_at)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+
+        if res.rows_affected() == 1 {
+            tx.commit().await?;
+            Ok(Some((ct, nonce)))
+        } else {
+            tx.rollback().await?;
+            Ok(None)
+        }
+    }
+}
+
+#[async_trait]
+impl SiemRepo for PostgresStore {
+    async fn place_legal_hold(&self, hold: &SiemLegalHoldRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO siem_legal_holds (audit_seq, entity_path, reason, placed_by, created_at)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT(audit_seq) DO UPDATE SET
+                reason = EXCLUDED.reason,
+                placed_by = EXCLUDED.placed_by,
+                created_at = EXCLUDED.created_at",
+        )
+        .bind(hold.audit_seq)
+        .bind(&hold.entity_path)
+        .bind(&hold.reason)
+        .bind(hold.placed_by)
+        .bind(hold.created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn remove_legal_hold(&self, audit_seq: i64) -> Result<bool, DbError> {
+        let res = sqlx::query("DELETE FROM siem_legal_holds WHERE audit_seq = $1")
+            .bind(audit_seq)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn get_legal_hold(&self, audit_seq: i64) -> Result<Option<SiemLegalHoldRecord>, DbError> {
+        let row = sqlx::query("SELECT * FROM siem_legal_holds WHERE audit_seq = $1")
+            .bind(audit_seq)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(row_to_legal_hold).transpose()
+    }
+
+    async fn list_legal_holds(
+        &self,
+        scopes: &[EntityScope],
+    ) -> Result<Vec<SiemLegalHoldRecord>, DbError> {
+        if scopes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut qb = QueryBuilder::<Postgres>::new("SELECT a.* FROM siem_legal_holds a WHERE ");
+        push_pg_scope_clause(&mut qb, scopes);
+        qb.push(" ORDER BY a.audit_seq DESC");
+        let rows = qb.build().fetch_all(&self.pool).await?;
+        rows.into_iter().map(row_to_legal_hold).collect()
     }
 }

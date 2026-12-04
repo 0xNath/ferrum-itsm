@@ -24,7 +24,9 @@ ferrum-core = { path = "../ferrum-core" }
 ferrum-db = { path = "../ferrum-db" }
 ferrum-kb = { path = "../ferrum-kb" }
 ferrum-mail = { path = "../ferrum-mail" }
+ferrum-siem = { path = "../ferrum-siem" }
 ferrum-tickets = { path = "../ferrum-tickets" }
+ferrum-vault = { path = "../ferrum-vault" }
 ferrum-webhooks = { path = "../ferrum-webhooks" }
 ferrum-workflows = { path = "../ferrum-workflows" }
 futures-util.workspace = true

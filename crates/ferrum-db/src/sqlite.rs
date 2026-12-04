@@ -16,9 +16,10 @@ use crate::repo::{
     EntityRepo, EntityScope, FollowupRecord, FormDefinitionRecord, FreezeWindowRecord,
     KbArticleRecord, KbRepo, KbRevisionRecord, KbSearchFilter, NewAuditEntry, OidcAssignmentInput,
     OidcUpsertOutcome, OidcUserUpsert, ProjectRecord, QuickView, SSO_PASSWORD_MARKER,
-    TERMINAL_STATUSES, TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo,
-    WorkflowApprovalRecord, WorkflowDefinitionRecord, WorkflowInstanceRecord, WorkflowRepo,
-    parse_permissions_json, sanitize_username, search_tokens, serialize_permissions_json,
+    SiemLegalHoldRecord, SiemRepo, TERMINAL_STATUSES, TicketRecord, TicketRepo, TicketSearchFilter,
+    UserRecord, UserRepo, VaultRepo, VaultSecretRecord, WorkflowApprovalRecord,
+    WorkflowDefinitionRecord, WorkflowInstanceRecord, WorkflowRepo, parse_permissions_json,
+    sanitize_username, search_tokens, serialize_permissions_json,
 };
 
 static SQLITE_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/sqlite");
@@ -2052,5 +2053,224 @@ impl AiRepo for SqliteStore {
                 .await?
         };
         rows.into_iter().map(row_to_ai_usage).collect()
+    }
+}
+
+fn row_to_vault_secret(r: sqlx::sqlite::SqliteRow) -> Result<VaultSecretRecord, DbError> {
+    let linked_ticket_id: Option<String> = r.try_get("linked_ticket_id")?;
+    let linked_ci_id: Option<String> = r.try_get("linked_ci_id")?;
+    let approved_by: Option<String> = r.try_get("approved_by")?;
+    let approved_at: Option<String> = r.try_get("approved_at")?;
+    let burned_by: Option<String> = r.try_get("burned_by")?;
+    let burned_at: Option<String> = r.try_get("burned_at")?;
+    let rotation_due_at: Option<String> = r.try_get("rotation_due_at")?;
+    Ok(VaultSecretRecord {
+        id: parse_uuid(r.try_get::<String, _>("id")?.as_str())?,
+        entity_id: parse_uuid(r.try_get::<String, _>("entity_id")?.as_str())?,
+        entity_path: r.try_get("entity_path")?,
+        label: r.try_get("label")?,
+        linked_ticket_id: linked_ticket_id.as_deref().map(parse_uuid).transpose()?,
+        linked_ci_id: linked_ci_id.as_deref().map(parse_uuid).transpose()?,
+        owner_id: parse_uuid(r.try_get::<String, _>("owner_id")?.as_str())?,
+        ciphertext: r.try_get("ciphertext")?,
+        nonce: r.try_get("nonce")?,
+        require_second_approver: r.try_get::<i64, _>("require_second_approver")? != 0,
+        approved_by: approved_by.as_deref().map(parse_uuid).transpose()?,
+        approved_at: approved_at.as_deref().map(parse_dt).transpose()?,
+        burned_by: burned_by.as_deref().map(parse_uuid).transpose()?,
+        burned_at: burned_at.as_deref().map(parse_dt).transpose()?,
+        expires_at: parse_dt(r.try_get::<String, _>("expires_at")?.as_str())?,
+        rotation_due_at: rotation_due_at.as_deref().map(parse_dt).transpose()?,
+        created_at: parse_dt(r.try_get::<String, _>("created_at")?.as_str())?,
+    })
+}
+
+fn row_to_legal_hold(r: sqlx::sqlite::SqliteRow) -> Result<SiemLegalHoldRecord, DbError> {
+    Ok(SiemLegalHoldRecord {
+        audit_seq: r.try_get("audit_seq")?,
+        entity_path: r.try_get("entity_path")?,
+        reason: r.try_get("reason")?,
+        placed_by: parse_uuid(r.try_get::<String, _>("placed_by")?.as_str())?,
+        created_at: parse_dt(r.try_get::<String, _>("created_at")?.as_str())?,
+    })
+}
+
+#[async_trait]
+impl VaultRepo for SqliteStore {
+    async fn create_vault_secret(&self, rec: &VaultSecretRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO vault_secrets (
+                id, entity_id, entity_path, label, linked_ticket_id, linked_ci_id,
+                owner_id, ciphertext, nonce, require_second_approver,
+                approved_by, approved_at, burned_by, burned_at,
+                expires_at, rotation_due_at, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        )
+        .bind(rec.id.to_string())
+        .bind(rec.entity_id.to_string())
+        .bind(&rec.entity_path)
+        .bind(&rec.label)
+        .bind(rec.linked_ticket_id.map(|u| u.to_string()))
+        .bind(rec.linked_ci_id.map(|u| u.to_string()))
+        .bind(rec.owner_id.to_string())
+        .bind(&rec.ciphertext)
+        .bind(&rec.nonce)
+        .bind(if rec.require_second_approver {
+            1i64
+        } else {
+            0i64
+        })
+        .bind(rec.approved_by.map(|u| u.to_string()))
+        .bind(rec.approved_at.map(|d| d.to_rfc3339()))
+        .bind(rec.burned_by.map(|u| u.to_string()))
+        .bind(rec.burned_at.map(|d| d.to_rfc3339()))
+        .bind(rec.expires_at.to_rfc3339())
+        .bind(rec.rotation_due_at.map(|d| d.to_rfc3339()))
+        .bind(rec.created_at.to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_vault_secret(&self, id: Uuid) -> Result<Option<VaultSecretRecord>, DbError> {
+        let row = sqlx::query("SELECT * FROM vault_secrets WHERE id = ?1")
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(row_to_vault_secret).transpose()
+    }
+
+    async fn list_vault_secrets(
+        &self,
+        scopes: &[EntityScope],
+    ) -> Result<Vec<VaultSecretRecord>, DbError> {
+        if scopes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut qb = QueryBuilder::<Sqlite>::new("SELECT a.* FROM vault_secrets a WHERE ");
+        push_sqlite_scope_clause(&mut qb, scopes);
+        qb.push(" ORDER BY a.created_at DESC");
+        let rows = qb.build().fetch_all(&self.pool).await?;
+        rows.into_iter().map(row_to_vault_secret).collect()
+    }
+
+    async fn approve_vault_secret(
+        &self,
+        id: Uuid,
+        approver_id: Uuid,
+        approved_at: DateTime<Utc>,
+    ) -> Result<bool, DbError> {
+        let res = sqlx::query(
+            "UPDATE vault_secrets
+                SET approved_by = ?1, approved_at = ?2
+              WHERE id = ?3
+                AND require_second_approver = 1
+                AND approved_by IS NULL
+                AND burned_at IS NULL
+                AND owner_id != ?1",
+        )
+        .bind(approver_id.to_string())
+        .bind(approved_at.to_rfc3339())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    async fn burn_vault_secret(
+        &self,
+        id: Uuid,
+        burned_by: Uuid,
+        burned_at: DateTime<Utc>,
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
+            "SELECT ciphertext, nonce FROM vault_secrets
+              WHERE id = ?1
+                AND burned_at IS NULL
+                AND ciphertext IS NOT NULL
+                AND nonce IS NOT NULL",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        let Some(r) = row else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        let ct: Vec<u8> = r.try_get("ciphertext")?;
+        let nonce: Vec<u8> = r.try_get("nonce")?;
+
+        let res = sqlx::query(
+            "UPDATE vault_secrets
+                SET ciphertext = NULL, nonce = NULL, burned_by = ?1, burned_at = ?2
+              WHERE id = ?3 AND burned_at IS NULL",
+        )
+        .bind(burned_by.to_string())
+        .bind(burned_at.to_rfc3339())
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+        if res.rows_affected() == 1 {
+            tx.commit().await?;
+            Ok(Some((ct, nonce)))
+        } else {
+            tx.rollback().await?;
+            Ok(None)
+        }
+    }
+}
+
+#[async_trait]
+impl SiemRepo for SqliteStore {
+    async fn place_legal_hold(&self, hold: &SiemLegalHoldRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO siem_legal_holds (audit_seq, entity_path, reason, placed_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(audit_seq) DO UPDATE SET
+                reason = excluded.reason,
+                placed_by = excluded.placed_by,
+                created_at = excluded.created_at",
+        )
+        .bind(hold.audit_seq)
+        .bind(&hold.entity_path)
+        .bind(&hold.reason)
+        .bind(hold.placed_by.to_string())
+        .bind(hold.created_at.to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn remove_legal_hold(&self, audit_seq: i64) -> Result<bool, DbError> {
+        let res = sqlx::query("DELETE FROM siem_legal_holds WHERE audit_seq = ?1")
+            .bind(audit_seq)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn get_legal_hold(&self, audit_seq: i64) -> Result<Option<SiemLegalHoldRecord>, DbError> {
+        let row = sqlx::query("SELECT * FROM siem_legal_holds WHERE audit_seq = ?1")
+            .bind(audit_seq)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(row_to_legal_hold).transpose()
+    }
+
+    async fn list_legal_holds(
+        &self,
+        scopes: &[EntityScope],
+    ) -> Result<Vec<SiemLegalHoldRecord>, DbError> {
+        if scopes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut qb = QueryBuilder::<Sqlite>::new("SELECT a.* FROM siem_legal_holds a WHERE ");
+        push_sqlite_scope_clause(&mut qb, scopes);
+        qb.push(" ORDER BY a.audit_seq DESC");
+        let rows = qb.build().fetch_all(&self.pool).await?;
+        rows.into_iter().map(row_to_legal_hold).collect()
     }
 }

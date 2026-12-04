@@ -9,6 +9,7 @@ pub mod oidc;
 pub mod routes;
 pub mod seed;
 pub mod state;
+pub mod vault_siem;
 pub mod workflows;
 pub mod ws;
 
@@ -78,6 +79,18 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/admin/audit", get(routes::audit_page))
         .route("/admin/finops", get(kb_ai::finops_page))
+        .route("/admin/siem", get(vault_siem::siem_page))
+        .route(
+            "/admin/siem/legal-hold",
+            post(vault_siem::siem_legal_hold_form),
+        )
+        // Ephemeral Vault & 2-Person Break-Glass SSR UI
+        .route(
+            "/vault",
+            get(vault_siem::vault_page).post(vault_siem::vault_create_form),
+        )
+        .route("/vault/{id}/approve", post(vault_siem::vault_approve_form))
+        .route("/vault/{id}/reveal", post(vault_siem::vault_reveal_form))
         // Knowledge Base SSR UI
         .route("/kb", get(kb_ai::kb_page).post(kb_ai::kb_create_form))
         .route("/kb/{id}", post(kb_ai::kb_edit_form))
@@ -187,6 +200,24 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/ai/finops", get(kb_ai::api_ai_finops))
         .route("/api/v1/ai/finops.csv", get(kb_ai::api_ai_finops_csv))
+        // Ephemeral Vault & SIEM Compliance REST API
+        .route(
+            "/api/v1/vault/secrets",
+            get(vault_siem::api_list_vault_secrets).post(vault_siem::api_create_vault_secret),
+        )
+        .route(
+            "/api/v1/vault/secrets/{id}/approve",
+            post(vault_siem::api_approve_vault_secret),
+        )
+        .route(
+            "/api/v1/vault/secrets/{id}/reveal",
+            post(vault_siem::api_reveal_vault_secret),
+        )
+        .route("/api/v1/siem/export", get(vault_siem::api_siem_export))
+        .route(
+            "/api/v1/siem/legal-hold",
+            post(vault_siem::api_siem_legal_hold),
+        )
         // Live WebSocket
         .route("/ws", get(ws::ws_handler))
         .layer(axum_mw::from_fn_with_state(

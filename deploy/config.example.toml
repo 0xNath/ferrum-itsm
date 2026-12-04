@@ -11,9 +11,14 @@ url = "sqlite:///var/lib/ferrum-itsm/ferrum-itsm.db?mode=rwc"
 max_connections = 10
 
 [event_bus]
-# "memory" (single-node default), "valkey", or "nats"
+# "memory" (single-node default), "valkey" (RESP2/RESP3 Pub/Sub), or "nats" (NATS protocol)
 backend = "memory"
 capacity = 512
+channel_prefix = "ferrum.events"
+# Enforces TLS (rediss://, valkeys://, tls://) for non-loopback HA broker URLs
+tls_required = true
+# url = "valkeys://valkey.internal:6379"
+# url = "tls://nats.internal:4222"
 
 [auth]
 session_ttl_hours = 12
@@ -50,6 +55,8 @@ cmdb = true
 workflows = true
 knowledge_base = true
 sovereign_ai = true
+vault = true
+siem = true
 
 [security]
 # Override in production with FERRUM_SESSION_SECRET (>= 32 random chars)
@@ -139,6 +146,20 @@ cache_max_entries = 512
 cache_ttl_secs = 300
 default_monthly_budget_usd = 50.0
 default_monthly_token_limit = 1000000
+
+[vault]
+# Override in production with FERRUM_VAULT_MASTER_KEY (>= 32 random chars)
+master_key = "change-this-to-a-long-random-vault-master-key-32b"
+default_ttl_secs = 86400
+
+[siem]
+retention_days_default = 365
+retention_days_security = 1095
+# Optional HTTPS/SSRF-guarded SIEM or Dynatrace Grail Log Ingest endpoint:
+# sink_url = "https://abc12345.live.dynatrace.com/api/v2/logs/ingest"
+# sink_token = "" # Override via FERRUM_SIEM_SINK_TOKEN
+# syslog_addr = "siem.internal:6514"
+# jsonl_path = "/var/log/ferrum-itsm/siem.jsonl"
 
 # [[webhooks]]
 # name = "chatops"

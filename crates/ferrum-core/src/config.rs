@@ -43,6 +43,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub ai: AiConfig,
     #[serde(default)]
+    pub vault: VaultConfig,
+    #[serde(default)]
+    pub siem: SiemConfig,
+    #[serde(default)]
     pub webhooks: Vec<WebhookTargetConfig>,
 }
 
@@ -87,6 +91,10 @@ pub struct EventBusConfig {
     #[serde(default = "default_bus_capacity")]
     pub capacity: usize,
     pub url: Option<String>,
+    #[serde(default = "default_bus_channel_prefix")]
+    pub channel_prefix: String,
+    #[serde(default = "default_true")]
+    pub tls_required: bool,
 }
 
 impl Default for EventBusConfig {
@@ -95,6 +103,8 @@ impl Default for EventBusConfig {
             backend: default_bus_backend(),
             capacity: default_bus_capacity(),
             url: None,
+            channel_prefix: default_bus_channel_prefix(),
+            tls_required: true,
         }
     }
 }
@@ -133,6 +143,10 @@ pub struct ModulesConfig {
     pub knowledge_base: bool,
     #[serde(default, alias = "ai")]
     pub sovereign_ai: bool,
+    #[serde(default)]
+    pub vault: bool,
+    #[serde(default)]
+    pub siem: bool,
 }
 
 impl Default for ModulesConfig {
@@ -144,6 +158,8 @@ impl Default for ModulesConfig {
             workflows: false,
             knowledge_base: false,
             sovereign_ai: false,
+            vault: false,
+            siem: false,
         }
     }
 }
@@ -168,6 +184,12 @@ impl ModulesConfig {
         }
         if self.sovereign_ai {
             enabled.push(ModuleId::SovereignAi);
+        }
+        if self.vault {
+            enabled.push(ModuleId::Vault);
+        }
+        if self.siem {
+            enabled.push(ModuleId::Siem);
         }
         ModuleRegistry::from_enabled(enabled)
     }
@@ -406,6 +428,61 @@ impl Default for AiConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultConfig {
+    /// Master key material used to derive per-secret XChaCha20-Poly1305 keys via HKDF-SHA256.
+    /// Override in production via `FERRUM_VAULT_MASTER_KEY` (>= 32 chars).
+    #[serde(default = "default_vault_master_key")]
+    pub master_key: String,
+    /// Default TTL for ephemeral burn-after-reading secrets in seconds (default 24h).
+    #[serde(default = "default_vault_ttl_secs")]
+    pub default_ttl_secs: i64,
+}
+
+impl Default for VaultConfig {
+    fn default() -> Self {
+        Self {
+            master_key: default_vault_master_key(),
+            default_ttl_secs: default_vault_ttl_secs(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiemConfig {
+    /// Default audit retention period in days.
+    #[serde(default = "default_siem_retention_days")]
+    pub retention_days_default: i64,
+    /// Security/incident audit retention period in days (NIS2 / ISO 27001 / SOC 2).
+    #[serde(default = "default_siem_security_retention_days")]
+    pub retention_days_security: i64,
+    /// Optional HTTPS SIEM / Dynatrace Grail HTTP collector endpoint.
+    #[serde(default)]
+    pub sink_url: Option<String>,
+    /// Optional bearer/API token for outbound SIEM sink (override via `FERRUM_SIEM_SINK_TOKEN`).
+    #[serde(default)]
+    pub sink_token: Option<String>,
+    /// Optional RFC 5424 Syslog collector address (host:port).
+    #[serde(default)]
+    pub syslog_addr: Option<String>,
+    /// Optional local JSONL export file path.
+    #[serde(default)]
+    pub jsonl_path: Option<String>,
+}
+
+impl Default for SiemConfig {
+    fn default() -> Self {
+        Self {
+            retention_days_default: default_siem_retention_days(),
+            retention_days_security: default_siem_security_retention_days(),
+            sink_url: None,
+            sink_token: None,
+            syslog_addr: None,
+            jsonl_path: None,
+        }
+    }
+}
+
 impl AppConfig {
     pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
         let mut cfg = if let Some(p) = path {
@@ -446,6 +523,15 @@ impl AppConfig {
         if let Ok(api_key) = std::env::var("FERRUM_AI_CLOUD_API_KEY") {
             cfg.ai.cloud_api_key = Some(api_key);
         }
+        if let Ok(url) = std::env::var("FERRUM_EVENT_BUS_URL") {
+            cfg.event_bus.url = Some(url);
+        }
+        if let Ok(master_key) = std::env::var("FERRUM_VAULT_MASTER_KEY") {
+            cfg.vault.master_key = master_key;
+        }
+        if let Ok(token) = std::env::var("FERRUM_SIEM_SINK_TOKEN") {
+            cfg.siem.sink_token = Some(token);
+        }
 
         cfg.validate()?;
         Ok(cfg)
@@ -473,6 +559,63 @@ impl AppConfig {
                 "unsupported event_bus.backend '{}'",
                 self.event_bus.backend
             )));
+        }
+        if self.event_bus.channel_prefix.trim().is_empty()
+            || self
+                .event_bus
+                .channel_prefix
+                .chars()
+                .any(|c| c.is_whitespace())
+        {
+            return Err(ConfigError::Validation(
+                "event_bus.channel_prefix must be non-empty and contain no whitespace".into(),
+            ));
+        }
+        if matches!(self.event_bus.backend.as_str(), "valkey" | "nats") {
+            let raw_url = self.event_bus.url.as_deref().ok_or_else(|| {
+                ConfigError::Validation(format!(
+                    "event_bus.url is required when event_bus.backend = \"{}\"",
+                    self.event_bus.backend
+                ))
+            })?;
+            let parsed = url::Url::parse(raw_url).map_err(|e| {
+                ConfigError::Validation(format!("invalid event_bus.url '{raw_url}': {e}"))
+            })?;
+            let scheme = parsed.scheme();
+            let host = parsed.host_str().ok_or_else(|| {
+                ConfigError::Validation("event_bus.url must include a host".into())
+            })?;
+            let is_loopback = matches!(
+                host.to_ascii_lowercase().as_str(),
+                "127.0.0.1" | "localhost" | "[::1]" | "::1"
+            );
+            let is_tls = match self.event_bus.backend.as_str() {
+                "valkey" => match scheme {
+                    "rediss" | "valkeys" => true,
+                    "redis" | "valkey" => false,
+                    other => {
+                        return Err(ConfigError::Validation(format!(
+                            "unsupported Valkey URL scheme '{other}'; expected redis://, rediss://, valkey://, or valkeys://"
+                        )));
+                    }
+                },
+                "nats" => match scheme {
+                    "tls" | "natss" => true,
+                    "nats" => false,
+                    other => {
+                        return Err(ConfigError::Validation(format!(
+                            "unsupported NATS URL scheme '{other}'; expected nats:// or tls://"
+                        )));
+                    }
+                },
+                _ => false,
+            };
+            if self.event_bus.tls_required && !is_tls && !is_loopback {
+                return Err(ConfigError::Validation(format!(
+                    "event_bus.tls_required is true: refusing plaintext {} URL for non-loopback host '{host}'",
+                    self.event_bus.backend
+                )));
+            }
         }
         if let Some(oidc) = &self.auth.oidc {
             oidc.validate()
@@ -632,6 +775,30 @@ impl AppConfig {
                     .into(),
             ));
         }
+        // Vault validation
+        if self.vault.master_key.len() < 32 {
+            return Err(ConfigError::Validation(
+                "vault.master_key must be at least 32 characters".into(),
+            ));
+        }
+        if self.vault.default_ttl_secs <= 0 {
+            return Err(ConfigError::Validation(
+                "vault.default_ttl_secs must be > 0".into(),
+            ));
+        }
+        // SIEM validation
+        if self.siem.retention_days_default <= 0 || self.siem.retention_days_security <= 0 {
+            return Err(ConfigError::Validation(
+                "siem retention_days_default and retention_days_security must be > 0".into(),
+            ));
+        }
+        if let Some(url) = &self.siem.sink_url
+            && !url.starts_with("https://")
+        {
+            return Err(ConfigError::Validation(
+                "siem.sink_url must start with https://".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -658,6 +825,26 @@ fn default_bus_backend() -> String {
 
 fn default_bus_capacity() -> usize {
     512
+}
+
+fn default_bus_channel_prefix() -> String {
+    "ferrum.events".to_string()
+}
+
+fn default_vault_master_key() -> String {
+    "ferrum-dev-vault-master-key-change-in-production-32b".to_string()
+}
+
+fn default_vault_ttl_secs() -> i64 {
+    86_400
+}
+
+fn default_siem_retention_days() -> i64 {
+    365
+}
+
+fn default_siem_security_retention_days() -> i64 {
+    1_095
 }
 
 fn default_session_ttl_hours() -> i64 {
@@ -746,4 +933,34 @@ fn default_ai_monthly_budget_usd() -> f64 {
 
 fn default_ai_monthly_token_limit() -> i64 {
     1_000_000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_bus_tls_required_rejects_non_loopback_plaintext() {
+        let mut cfg = AppConfig::default();
+        cfg.event_bus.backend = "valkey".into();
+        cfg.event_bus.url = Some("valkey://valkey.prod.internal:6379".into());
+        cfg.event_bus.tls_required = true;
+        assert!(cfg.validate().is_err());
+
+        cfg.event_bus.url = Some("valkeys://valkey.prod.internal:6379".into());
+        assert!(cfg.validate().is_ok());
+
+        cfg.event_bus.url = Some("redis://127.0.0.1:6379".into());
+        assert!(cfg.validate().is_ok());
+
+        cfg.event_bus.backend = "nats".into();
+        cfg.event_bus.url = Some("nats://nats.prod.internal:4222".into());
+        assert!(cfg.validate().is_err());
+
+        cfg.event_bus.url = Some("tls://nats.prod.internal:4222".into());
+        assert!(cfg.validate().is_ok());
+
+        cfg.event_bus.url = Some("nats://127.0.0.1:4222".into());
+        assert!(cfg.validate().is_ok());
+    }
 }

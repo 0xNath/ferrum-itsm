@@ -906,3 +906,142 @@ pub async fn kb_ai_scenario(db: &Database) {
             .any(|r| r.id == usage.id && r.redacted_secrets == 1)
     );
 }
+
+#[allow(dead_code)]
+pub async fn vault_siem_scenario(db: &Database) {
+    use ferrum_db::{AuditRepo, SiemLegalHoldRecord, SiemRepo, VaultRepo, VaultSecretRecord};
+
+    let s = Uuid::new_v4().simple().to_string();
+    let tag = &s[..8];
+    let now = Utc::now();
+
+    let entity = Entity {
+        id: Uuid::new_v4(),
+        parent_id: None,
+        slug: format!("vs-{tag}"),
+        name: format!("VaultSiem {tag}"),
+        path: EntityPath::root().child_path(&format!("vs-{tag}")).unwrap(),
+        created_at: now,
+    };
+    db.create_entity(&entity).await.unwrap();
+
+    let creator = UserRecord {
+        id: Uuid::new_v4(),
+        username: format!("vs_creator_{tag}"),
+        display_name: "Vault Creator".into(),
+        email: format!("vs_creator_{tag}@example.test"),
+        password_hash: "$argon2id$stub".into(),
+        active: true,
+        created_at: now,
+    };
+    let approver = UserRecord {
+        id: Uuid::new_v4(),
+        username: format!("vs_approver_{tag}"),
+        display_name: "Vault Approver".into(),
+        email: format!("vs_approver_{tag}@example.test"),
+        password_hash: "$argon2id$stub".into(),
+        active: true,
+        created_at: now,
+    };
+    db.create_user(&creator).await.unwrap();
+    db.create_user(&approver).await.unwrap();
+
+    let sec = VaultSecretRecord {
+        id: Uuid::new_v4(),
+        entity_id: entity.id,
+        entity_path: entity.path.as_str().to_string(),
+        label: "Break-glass root SSH key".into(),
+        linked_ticket_id: None,
+        linked_ci_id: None,
+        owner_id: creator.id,
+        ciphertext: Some(vec![1, 2, 3, 4, 5]),
+        nonce: Some(vec![9; 24]),
+        require_second_approver: true,
+        approved_by: None,
+        approved_at: None,
+        burned_by: None,
+        burned_at: None,
+        expires_at: now + Duration::hours(4),
+        rotation_due_at: Some(now + Duration::days(30)),
+        created_at: now,
+    };
+    db.create_vault_secret(&sec).await.unwrap();
+
+    let scopes = vec![EntityScope {
+        path: entity.path.as_str().to_string(),
+        recursive: true,
+    }];
+    let list = db.list_vault_secrets(&scopes).await.unwrap();
+    assert!(list.iter().any(|r| r.id == sec.id));
+
+    // Self-approval MUST fail
+    assert!(
+        !db.approve_vault_secret(sec.id, creator.id, now)
+            .await
+            .unwrap()
+    );
+    // Distinct approver succeeds
+    assert!(
+        db.approve_vault_secret(sec.id, approver.id, now)
+            .await
+            .unwrap()
+    );
+    // Double-approval fails
+    assert!(
+        !db.approve_vault_secret(sec.id, approver.id, now)
+            .await
+            .unwrap()
+    );
+
+    // Atomic burn returns ciphertext+nonce once, then None forever, wiping bytes in DB
+    let burned = db
+        .burn_vault_secret(sec.id, approver.id, now)
+        .await
+        .unwrap();
+    assert_eq!(burned, Some((vec![1, 2, 3, 4, 5], vec![9; 24])));
+    assert_eq!(
+        db.burn_vault_secret(sec.id, approver.id, now)
+            .await
+            .unwrap(),
+        None
+    );
+
+    let after = db.get_vault_secret(sec.id).await.unwrap().unwrap();
+    assert!(after.ciphertext.is_none());
+    assert!(after.nonce.is_none());
+    assert!(after.burned_at.is_some());
+
+    // SIEM legal hold roundtrip
+    let audit = db
+        .append_audit(ferrum_db::NewAuditEntry {
+            actor_id: Some(creator.id),
+            entity_path: entity.path.as_str().to_string(),
+            action: "vault.burned".into(),
+            target_type: "vault_secret".into(),
+            target_id: sec.id.to_string(),
+            payload_json: "{}".into(),
+            created_at: now,
+        })
+        .await
+        .unwrap();
+
+    let hold = SiemLegalHoldRecord {
+        audit_seq: audit.seq,
+        entity_path: entity.path.as_str().to_string(),
+        reason: "NIS2 incident investigation".into(),
+        placed_by: approver.id,
+        created_at: now,
+    };
+    db.place_legal_hold(&hold).await.unwrap();
+    let loaded_hold = db.get_legal_hold(audit.seq).await.unwrap().unwrap();
+    assert_eq!(loaded_hold.reason, "NIS2 incident investigation");
+    assert!(
+        db.list_legal_holds(&scopes)
+            .await
+            .unwrap()
+            .iter()
+            .any(|h| h.audit_seq == audit.seq)
+    );
+    assert!(db.remove_legal_hold(audit.seq).await.unwrap());
+    assert!(db.get_legal_hold(audit.seq).await.unwrap().is_none());
+}

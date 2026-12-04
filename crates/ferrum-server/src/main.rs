@@ -48,6 +48,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.modules.workflows = true;
         config.modules.knowledge_base = true;
         config.modules.sovereign_ai = true;
+        config.modules.vault = true;
+        config.modules.siem = true;
     }
 
     if cli.check {

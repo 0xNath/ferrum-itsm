@@ -134,6 +134,28 @@ pub enum DomainEvent {
         entity_path: String,
         occurred_at: DateTime<Utc>,
     },
+    VaultSecretCreated {
+        secret_id: Uuid,
+        entity_path: String,
+        require_second_approver: bool,
+        occurred_at: DateTime<Utc>,
+    },
+    VaultSecretApproved {
+        secret_id: Uuid,
+        entity_path: String,
+        approver_id: Uuid,
+        occurred_at: DateTime<Utc>,
+    },
+    VaultSecretBurned {
+        secret_id: Uuid,
+        entity_path: String,
+        occurred_at: DateTime<Utc>,
+    },
+    SiemLegalHoldPlaced {
+        audit_seq: i64,
+        entity_path: String,
+        occurred_at: DateTime<Utc>,
+    },
 }
 
 impl DomainEvent {
@@ -156,7 +178,11 @@ impl DomainEvent {
             | Self::WorkflowRejected { entity_path, .. }
             | Self::WorkflowEscalated { entity_path, .. }
             | Self::FormSubmitted { entity_path, .. }
-            | Self::ProjectStageAdvanced { entity_path, .. } => entity_path,
+            | Self::ProjectStageAdvanced { entity_path, .. }
+            | Self::VaultSecretCreated { entity_path, .. }
+            | Self::VaultSecretApproved { entity_path, .. }
+            | Self::VaultSecretBurned { entity_path, .. }
+            | Self::SiemLegalHoldPlaced { entity_path, .. } => entity_path,
         }
     }
 
@@ -180,6 +206,10 @@ impl DomainEvent {
             Self::WorkflowEscalated { .. } => "workflow.escalated",
             Self::FormSubmitted { .. } => "form.submitted",
             Self::ProjectStageAdvanced { .. } => "project.stage_advanced",
+            Self::VaultSecretCreated { .. } => "vault.created",
+            Self::VaultSecretApproved { .. } => "vault.breakglass_approved",
+            Self::VaultSecretBurned { .. } => "vault.burned",
+            Self::SiemLegalHoldPlaced { .. } => "siem.legal_hold_placed",
         }
     }
 

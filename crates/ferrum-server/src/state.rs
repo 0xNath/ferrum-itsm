@@ -14,7 +14,7 @@ use ferrum_cmdb::CmdbService;
 use ferrum_core::auth::SessionToken;
 use ferrum_core::oidc::{OIDC_TX_COOKIE_NAME, OIDC_TX_TTL_SECS};
 use ferrum_core::{
-    AppConfig, AuthorizedContext, InMemoryBus, ModuleRegistry, OidcConfig, Permission,
+    AppConfig, AuthorizedContext, DynamicEventBus, ModuleRegistry, OidcConfig, Permission,
 };
 use ferrum_db::{Database, UserRepo};
 use ferrum_kb::KbService;
@@ -22,7 +22,9 @@ use ferrum_mail::{
     MailSender, OutboundEmail, SmtpConfig, SmtpSender, format_followup_message_id,
     format_ticket_message_id, format_ticket_subject,
 };
+use ferrum_siem::{RetentionPolicy, SiemService};
 use ferrum_tickets::{Followup, SlaPolicy, Ticket, TicketService};
+use ferrum_vault::VaultService;
 use ferrum_workflows::WorkflowService;
 use tokio::sync::RwLock;
 use tracing::warn;
@@ -35,12 +37,14 @@ pub const SESSION_COOKIE_NAME: &str = "ferrum_session";
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub db: Arc<Database>,
-    pub bus: Arc<InMemoryBus>,
-    pub tickets: TicketService<Database, InMemoryBus>,
-    pub cmdb: CmdbService<Database, InMemoryBus>,
-    pub workflows: WorkflowService<Database, InMemoryBus>,
+    pub bus: Arc<DynamicEventBus>,
+    pub tickets: TicketService<Database, DynamicEventBus>,
+    pub cmdb: CmdbService<Database, DynamicEventBus>,
+    pub workflows: WorkflowService<Database, DynamicEventBus>,
     pub kb: KbService<Database>,
     pub ai: AiService<Database>,
+    pub vault: VaultService<Database, DynamicEventBus>,
+    pub siem: SiemService<Database, DynamicEventBus>,
     pub modules: Arc<ModuleRegistry>,
     pub blobs: Arc<dyn BlobStore>,
     pub mail_sender: Option<Arc<dyn MailSender>>,
@@ -76,13 +80,32 @@ pub fn landing_path(ctx: &AuthorizedContext) -> &'static str {
 
 impl AppState {
     pub fn new(config: AppConfig, db: Database) -> Self {
-        let bus = Arc::new(InMemoryBus::new(config.event_bus.capacity));
+        let bus = Arc::new(
+            DynamicEventBus::from_config(&config.event_bus).unwrap_or_else(|err| {
+                warn!(error = %err, "Failed to initialize configured EventBus; falling back to InMemoryBus");
+                DynamicEventBus::in_memory(config.event_bus.capacity)
+            }),
+        );
         let db = Arc::new(db);
         let tickets = TicketService::new(db.clone(), bus.clone(), SlaPolicy::default());
         let cmdb = CmdbService::new(db.clone(), bus.clone());
         let workflows = WorkflowService::new(db.clone(), bus.clone());
         let kb = KbService::new(db.clone());
         let ai = AiService::from_config(db.clone(), config.ai.clone());
+        let vault = VaultService::new(
+            db.clone(),
+            bus.clone(),
+            config.vault.master_key.as_bytes(),
+            config.vault.default_ttl_secs,
+        );
+        let siem = SiemService::new(
+            db.clone(),
+            bus.clone(),
+            RetentionPolicy {
+                default_days: config.siem.retention_days_default,
+                security_days: config.siem.retention_days_security,
+            },
+        );
         let modules = Arc::new(config.modules.to_registry());
         let oidc: Option<Arc<dyn OidcClient>> = match &config.auth.oidc {
             Some(cfg) if cfg.enabled => Some(Arc::new(HttpOidcClient::new(cfg.clone()))),
@@ -155,6 +178,8 @@ impl AppState {
             workflows,
             kb,
             ai,
+            vault,
+            siem,
             modules,
             blobs,
             mail_sender,

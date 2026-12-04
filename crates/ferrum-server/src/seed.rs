@@ -6,9 +6,12 @@ use chrono::{Duration, Utc};
 use ferrum_cmdb::{AgentTelemetryPayload, CiStatus, CreateCiInput, Criticality, RelationKind};
 use ferrum_core::auth::hash_password;
 use ferrum_core::{AuthorizedContext, Entity, EntityPath, Permission, Role};
-use ferrum_db::{AiEntityPolicyRecord, AiRepo, AiUsageRecord, EntityRepo, UserRecord, UserRepo};
+use ferrum_db::{
+    AiEntityPolicyRecord, AiRepo, AiUsageRecord, AuditRepo, EntityRepo, UserRecord, UserRepo,
+};
 use ferrum_kb::{CreateKbArticleInput, KbVisibility};
 use ferrum_tickets::{CreateTicketInput, Impact, TicketKind, Urgency};
+use ferrum_vault::CreateSecretInput;
 use ferrum_workflows::{
     CreateFormInput, CreateFreezeWindowInput, CreateProjectInput, FormQuestion, FreezeEnforcement,
     ProjectStage, QuestionKind, TargetKind,
@@ -83,6 +86,9 @@ pub async fn seed_demo(state: &AppState) -> Result<(), Box<dyn std::error::Error
             Permission::KbWrite,
             Permission::KbReadInternal,
             Permission::AiUse,
+            Permission::VaultRead,
+            Permission::VaultWrite,
+            Permission::VaultApprove,
         ]),
     };
     let req_role = Role {
@@ -730,6 +736,64 @@ pub async fn seed_demo(state: &AppState) -> Result<(), Box<dyn std::error::Error
     ];
     for rec in &sample_usage {
         state.db.record_ai_usage(rec).await?;
+    }
+
+    // Seed v0.6 Ephemeral Vault entries (1 active ephemeral + 1 pending 2-person break-glass)
+    // and 1 active SIEM Legal Hold.
+    if state.modules.is_enabled(ferrum_core::ModuleId::Vault) {
+        let _ = state
+            .vault
+            .create_secret(
+                &admin_ctx,
+                CreateSecretInput {
+                    entity_path: fr.path.as_str().to_string(),
+                    label: "Staging PostgreSQL Read-Only Token".into(),
+                    plaintext: "ferrum_demo_ephemeral_pg_ro_token_v060".into(),
+                    linked_ticket_id: None,
+                    linked_ci_id: None,
+                    require_second_approver: false,
+                    ttl_secs: Some(48 * 3600),
+                    rotation_due_at: Some(now + Duration::days(30)),
+                },
+            )
+            .await?;
+
+        let tech_fr_ctx = AuthorizedContext::new(
+            tech_fr.id,
+            tech_fr.username.clone(),
+            tech_fr.display_name.clone(),
+            state.db.list_role_assignments(tech_fr.id).await?,
+        );
+        let _ = state
+            .vault
+            .create_secret(
+                &tech_fr_ctx,
+                CreateSecretInput {
+                    entity_path: fr.path.as_str().to_string(),
+                    label: "Production Core Firewall Break-Glass Key".into(),
+                    plaintext: "ferrum_demo_breakglass_fw_key_v060".into(),
+                    linked_ticket_id: None,
+                    linked_ci_id: None,
+                    require_second_approver: true,
+                    ttl_secs: Some(24 * 3600),
+                    rotation_due_at: Some(now + Duration::days(14)),
+                },
+            )
+            .await?;
+    }
+
+    if state.modules.is_enabled(ferrum_core::ModuleId::Siem) {
+        let audit_entries = state.db.list_audit_entries().await?;
+        if let Some(target_audit) = audit_entries.last() {
+            let _ = state
+                .siem
+                .place_legal_hold(
+                    &admin_ctx,
+                    target_audit.seq,
+                    "NIS2 Art. 21.2(b) SEV1 Compliance Investigation Hold",
+                )
+                .await?;
+        }
     }
 
     Ok(())

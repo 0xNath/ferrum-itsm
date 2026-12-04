@@ -620,6 +620,75 @@ pub trait AiRepo: Send + Sync {
     ) -> Result<Vec<AiUsageRecord>, DbError>;
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultSecretRecord {
+    pub id: Uuid,
+    pub entity_id: Uuid,
+    pub entity_path: String,
+    pub label: String,
+    pub linked_ticket_id: Option<Uuid>,
+    pub linked_ci_id: Option<Uuid>,
+    pub owner_id: Uuid,
+    /// AEAD ciphertext bytes; atomically cleared (`None`) on burn.
+    pub ciphertext: Option<Vec<u8>>,
+    /// 24-byte XChaCha20-Poly1305 nonce; atomically cleared (`None`) on burn.
+    pub nonce: Option<Vec<u8>>,
+    pub require_second_approver: bool,
+    pub approved_by: Option<Uuid>,
+    pub approved_at: Option<DateTime<Utc>>,
+    pub burned_by: Option<Uuid>,
+    pub burned_at: Option<DateTime<Utc>>,
+    pub expires_at: DateTime<Utc>,
+    pub rotation_due_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[async_trait]
+pub trait VaultRepo: Send + Sync {
+    async fn create_vault_secret(&self, rec: &VaultSecretRecord) -> Result<(), DbError>;
+    async fn get_vault_secret(&self, id: Uuid) -> Result<Option<VaultSecretRecord>, DbError>;
+    async fn list_vault_secrets(
+        &self,
+        scopes: &[EntityScope],
+    ) -> Result<Vec<VaultSecretRecord>, DbError>;
+    /// Atomically approves a 2-person break-glass secret when `owner_id != approver_id`
+    /// and it has not yet been approved or burned. Returns `true` if approved.
+    async fn approve_vault_secret(
+        &self,
+        id: Uuid,
+        approver_id: Uuid,
+        approved_at: DateTime<Utc>,
+    ) -> Result<bool, DbError>;
+    /// Atomically reads `(ciphertext, nonce)` and wipes them from storage while setting
+    /// `burned_by` and `burned_at`. Returns `None` if already burned or missing.
+    async fn burn_vault_secret(
+        &self,
+        id: Uuid,
+        burned_by: Uuid,
+        burned_at: DateTime<Utc>,
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>, DbError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiemLegalHoldRecord {
+    pub audit_seq: i64,
+    pub entity_path: String,
+    pub reason: String,
+    pub placed_by: Uuid,
+    pub created_at: DateTime<Utc>,
+}
+
+#[async_trait]
+pub trait SiemRepo: Send + Sync {
+    async fn place_legal_hold(&self, hold: &SiemLegalHoldRecord) -> Result<(), DbError>;
+    async fn remove_legal_hold(&self, audit_seq: i64) -> Result<bool, DbError>;
+    async fn get_legal_hold(&self, audit_seq: i64) -> Result<Option<SiemLegalHoldRecord>, DbError>;
+    async fn list_legal_holds(
+        &self,
+        scopes: &[EntityScope],
+    ) -> Result<Vec<SiemLegalHoldRecord>, DbError>;
+}
+
 pub fn parse_permissions_json(json: &str) -> Result<BTreeSet<Permission>, DbError> {
     let raw: Vec<String> =
         serde_json::from_str(json).map_err(|e| DbError::Integrity(e.to_string()))?;

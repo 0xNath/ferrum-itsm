@@ -1,0 +1,25 @@
+[package]
+name = "ferrum-siem"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+ferrum-blobs = { path = "../ferrum-blobs" }
+ferrum-core = { path = "../ferrum-core" }
+ferrum-db = { path = "../ferrum-db" }
+ferrum-webhooks = { path = "../ferrum-webhooks" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -48,6 +48,16 @@ pub enum Permission {
     AiUse,
     #[serde(rename = "ai:finops_read")]
     AiFinopsRead,
+    #[serde(rename = "vault:read")]
+    VaultRead,
+    #[serde(rename = "vault:write")]
+    VaultWrite,
+    #[serde(rename = "vault:approve")]
+    VaultApprove,
+    #[serde(rename = "siem:read")]
+    SiemRead,
+    #[serde(rename = "siem:manage")]
+    SiemManage,
 }
 
 impl Permission {
@@ -72,6 +82,11 @@ impl Permission {
             Self::KbReadInternal => "kb:read_internal",
             Self::AiUse => "ai:use",
             Self::AiFinopsRead => "ai:finops_read",
+            Self::VaultRead => "vault:read",
+            Self::VaultWrite => "vault:write",
+            Self::VaultApprove => "vault:approve",
+            Self::SiemRead => "siem:read",
+            Self::SiemManage => "siem:manage",
         }
     }
 
@@ -96,6 +111,11 @@ impl Permission {
             "kb:read_internal" => Some(Self::KbReadInternal),
             "ai:use" => Some(Self::AiUse),
             "ai:finops_read" => Some(Self::AiFinopsRead),
+            "vault:read" => Some(Self::VaultRead),
+            "vault:write" => Some(Self::VaultWrite),
+            "vault:approve" => Some(Self::VaultApprove),
+            "siem:read" => Some(Self::SiemRead),
+            "siem:manage" => Some(Self::SiemManage),
             _ => None,
         }
     }
@@ -121,6 +141,11 @@ impl Permission {
             Self::KbReadInternal,
             Self::AiUse,
             Self::AiFinopsRead,
+            Self::VaultRead,
+            Self::VaultWrite,
+            Self::VaultApprove,
+            Self::SiemRead,
+            Self::SiemManage,
         ])
     }
 }

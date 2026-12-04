@@ -10,6 +10,7 @@
 
 pub mod audit;
 pub mod auth;
+pub mod bus_ha;
 pub mod config;
 pub mod entity;
 pub mod event_bus;
@@ -21,7 +22,8 @@ pub use audit::{AuditEntry, AuditError, HashChain};
 pub use auth::{
     AuthError, AuthProvider, LdapConfig, LocalAuth, OidcConfig, OidcGroupMapping, SessionToken,
 };
-pub use config::{AppConfig, ConfigError};
+pub use bus_ha::{DynamicEventBus, EventBusError, NatsEventBus, ValkeyEventBus};
+pub use config::{AppConfig, ConfigError, SiemConfig, VaultConfig};
 pub use entity::{Entity, EntityError, EntityPath};
 pub use event_bus::{DomainEvent, EventBus, InMemoryBus};
 pub use modules::{ModuleId, ModuleRegistry};

@@ -3,6 +3,36 @@
 All notable changes to Ferrum ITSM will be documented in this file.
 Versioning follows Semantic Versioning (`0.x.y` during initial development; `1.0.0` reserved for production GA).
 
+## [0.6.0] - 2026-12-04
+
+Implements the Ops, Compliance & Multi-Node HA milestone from [docs/ROADMAP.md](docs/ROADMAP.md).
+
+### Added
+- **Multi-Node HA `EventBus` Adapters (`crates/ferrum-core/`)**:
+  - Pure-Rust `ValkeyEventBus` (RESP2/RESP3 `PUBLISH`/`SUBSCRIBE` over Tokio TCP or rustls TLS) and `NatsEventBus` (NATS text protocol `PUB`/`SUB`/`PING`/`PONG` over Tokio TCP or rustls TLS) with bounded reconnect loops and `DynamicEventBus` runtime wiring.
+  - Extended `[event_bus]` with `channel_prefix` and `tls_required` (default `true`), validated in `--check` to reject non-loopback plaintext Valkey/NATS URLs.
+  - In-process mock TCP RESP and NATS broker integration tests proving cross-node `DomainEvent` fan-out.
+- **Ephemeral AEAD Vault Crate (`crates/ferrum-vault/`)**:
+  - Pure-Rust `XChaCha20Poly1305` AEAD encryption with HKDF-SHA256 per-secret derived keys, unique 192-bit random nonces, AAD bound to `(secret_id, entity_path)`, and `Zeroizing` key/plaintext memory wiping.
+  - Atomic burn-after-reading (`create_secret`, `reveal_and_burn`) wiping ciphertext and nonce in a DB transaction so a second read always fails with `VaultError::AlreadyBurned` (`410 Gone`).
+  - 2-person break-glass dual custody (`require_second_approver: true`) enforcing `Permission::VaultApprove` and strictly forbidding self-approval (`approver_id != owner_id`).
+  - Zero-plaintext rotation metadata tracker (`Active` | `PendingApproval` | `Burned` | `Expired` | `RotationOverdue`) and zero-plaintext SHA-256 audit entries (`vault.created`, `vault.breakglass_approved`, `vault.burned`, `vault.expired`).
+- **SIEM & Compliance Crate (`crates/ferrum-siem/`)**:
+  - Structured **NIS2** (Art. 21.2), **ISO/IEC 27001:2022** (Annex A.5/A.8), and **SOC 2** (CC6/CC7/CC8) compliance control mapper and per-framework coverage summary.
+  - Unconditional `SecretGuard` redaction before serializing to **JSON**, **CEF**, **RFC 5424 Syslog**, or **Dynatrace Grail Log Ingest JSON**.
+  - Configurable retention policy (`default_days` / `security_days`) with immutable `LegalHold` enforcement blocking premature purge.
+  - Outbound sinks: HTTPS/SSRF-guarded `HttpSink`, `SyslogSink` (TCP/UDP RFC 5424), `JsonlFileSink`, and `MockSink`.
+- **Database Migrations (`0008_vault_siem.sql` for SQLite & PostgreSQL 16)**:
+  - `vault_secrets` and `siem_legal_holds` tables with `VaultRepo` and `SiemRepo` implemented and integration-tested on both `SqliteStore` and `PostgresStore`.
+- **REST API, Strict-CSP SSR UI & Automated Releases (`crates/ferrum-server/`, `.github/workflows/release.yml`)**:
+  - Module-gated behind `[modules] vault = true` and `[modules] siem = true`.
+  - REST endpoints: `GET/POST /api/v1/vault/secrets`, `POST /api/v1/vault/secrets/{id}/approve`, `POST /api/v1/vault/secrets/{id}/reveal` (POST-only, `Cache-Control: no-store`), `GET /api/v1/siem/export?format=json|cef|syslog|grail`, and `POST /api/v1/siem/legal-hold`.
+  - Strict-CSP SSR pages: `/vault` (Ephemeral Secret Workbench) and `/admin/siem` (Unified SIEM & Compliance Dashboard), live Playwright screenshots (`docs/img/vault-workbench.png`, `docs/img/siem-compliance.png`), and enriched `--seed-demo` dataset.
+  - Pinned `.github/workflows/release.yml` building native `x86_64` (`ubuntu-24.04`) and `aarch64` (`ubuntu-24.04-arm`) tarballs, `.deb` packages, and `SHA256SUMS` with least-privilege `contents: write` scoped strictly to the `publish` job.
+
+### Changed
+- Configuration: added `channel_prefix` and `tls_required` to `[event_bus]`, added `[vault]` and `[siem]` sections, and enabled `[modules] vault = true` and `siem = true` in `deploy/config.example.toml` (existing configs default `vault` and `siem` to `false` until opted in).
+
 ## [0.5.0] - 2026-12-04
 
 Implements the Knowledge Base (`ferrum-kb`) and Native Sovereign Hybrid AI Copilot (`ferrum-ai`) milestone from [docs/ROADMAP.md](docs/ROADMAP.md).
