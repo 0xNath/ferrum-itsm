@@ -272,3 +272,82 @@ async fn rbac_entity_isolation_and_private_followup_filtering_rest_and_ws() {
     assert_eq!(audit["valid"], true);
     assert!(audit["entries"].as_u64().unwrap() >= 4);
 }
+
+#[tokio::test]
+async fn bootstrap_admin_initializes_clean_db_without_demo_data_and_is_idempotent() {
+    use ferrum_db::{EntityRepo, TicketRepo, UserRepo};
+    use ferrum_server::seed::{BootstrapAdminInput, bootstrap_admin};
+
+    let mut cfg = AppConfig::default();
+    cfg.database.url = "sqlite::memory:".into();
+    let db = Database::connect(&cfg.database.url, 4).await.unwrap();
+
+    // Weak password is rejected.
+    let err = bootstrap_admin(
+        &db,
+        BootstrapAdminInput {
+            username: "rootadmin".into(),
+            display_name: "Root Admin".into(),
+            email: "rootadmin@example.org".into(),
+            password: "short".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("12"));
+
+    // First bootstrap creates /root/, base roles, and admin user with no demo tickets.
+    let res1 = bootstrap_admin(
+        &db,
+        BootstrapAdminInput {
+            username: "rootadmin".into(),
+            display_name: "Root Admin".into(),
+            email: "rootadmin@example.org".into(),
+            password: "ProductionAdminPassword2026!".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(res1.root_created);
+    assert!(res1.user_created);
+    assert_eq!(db.list_entities().await.unwrap().len(), 1);
+    assert_eq!(db.list_users().await.unwrap().len(), 1);
+    assert_eq!(db.list_tickets().await.unwrap().len(), 0);
+    assert!(db.get_role_by_name("admin").await.unwrap().is_some());
+    assert!(db.get_role_by_name("technician").await.unwrap().is_some());
+    assert!(db.get_role_by_name("requester").await.unwrap().is_some());
+
+    // Second run is idempotent and preserves existing user.
+    let res2 = bootstrap_admin(
+        &db,
+        BootstrapAdminInput {
+            username: "rootadmin".into(),
+            display_name: "Root Admin".into(),
+            email: "rootadmin@example.org".into(),
+            password: "AnotherPassword2026!".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!res2.root_created);
+    assert!(!res2.user_created);
+
+    // Bootstrapped admin can log in and access /admin/audit.
+    let state = AppState::new(cfg, db);
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    let cookie = login_cookie(&client, &base, "rootadmin", "ProductionAdminPassword2026!").await;
+    let resp = client
+        .get(format!("{base}/admin/audit"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+}

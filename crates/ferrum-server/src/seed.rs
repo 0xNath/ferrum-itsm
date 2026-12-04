@@ -7,7 +7,8 @@ use ferrum_cmdb::{AgentTelemetryPayload, CiStatus, CreateCiInput, Criticality, R
 use ferrum_core::auth::hash_password;
 use ferrum_core::{AuthorizedContext, Entity, EntityPath, Permission, Role};
 use ferrum_db::{
-    AiEntityPolicyRecord, AiRepo, AiUsageRecord, AuditRepo, EntityRepo, UserRecord, UserRepo,
+    AiEntityPolicyRecord, AiRepo, AiUsageRecord, AuditRepo, Database, EntityRepo, UserRecord,
+    UserRepo,
 };
 use ferrum_kb::{CreateKbArticleInput, KbVisibility};
 use ferrum_tickets::{CreateTicketInput, Impact, TicketKind, Urgency};
@@ -797,4 +798,171 @@ pub async fn seed_demo(state: &AppState) -> Result<(), Box<dyn std::error::Error
     }
 
     Ok(())
+}
+
+/// Parameters for bootstrapping an initial production administrator account without demo data.
+#[derive(Debug, Clone)]
+pub struct BootstrapAdminInput {
+    pub username: String,
+    pub display_name: String,
+    pub email: String,
+    pub password: String,
+}
+
+/// Outcome of [`bootstrap_admin`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootstrapAdminResult {
+    pub root_created: bool,
+    pub user_created: bool,
+    pub username: String,
+}
+
+const MIN_ADMIN_PASSWORD_LEN: usize = 12;
+const PASSWORD_ALPHABET: &[u8] =
+    b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%_-";
+
+/// Generates a 24-character random password backed by OS CSPRNG (`Uuid::new_v4`).
+pub fn generate_random_password() -> String {
+    let mut bytes = [0u8; 32];
+    bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    bytes
+        .iter()
+        .take(24)
+        .map(|b| PASSWORD_ALPHABET[(*b as usize) % PASSWORD_ALPHABET.len()] as char)
+        .collect()
+}
+
+fn default_roles() -> [Role; 3] {
+    [
+        Role {
+            id: Uuid::new_v4(),
+            name: "admin".into(),
+            permissions: Permission::all(),
+        },
+        Role {
+            id: Uuid::new_v4(),
+            name: "technician".into(),
+            permissions: BTreeSet::from([
+                Permission::TicketRead,
+                Permission::TicketWrite,
+                Permission::TicketAssign,
+                Permission::TicketReadPrivate,
+                Permission::ChangeApprove,
+                Permission::CmdbRead,
+                Permission::CmdbWrite,
+                Permission::WorkflowRead,
+                Permission::KbRead,
+                Permission::KbWrite,
+                Permission::KbReadInternal,
+                Permission::AiUse,
+                Permission::VaultRead,
+                Permission::VaultWrite,
+                Permission::VaultApprove,
+            ]),
+        },
+        Role {
+            id: Uuid::new_v4(),
+            name: "requester".into(),
+            permissions: BTreeSet::from([
+                Permission::TicketRead,
+                Permission::TicketWrite,
+                Permission::WorkflowRead,
+                Permission::KbRead,
+                Permission::AiUse,
+            ]),
+        },
+    ]
+}
+
+/// Idempotently creates `/root/`, the three standard roles (`admin`, `technician`, `requester`),
+/// and an initial administrator assigned `admin` recursively on `/root/` — with no demo data.
+pub async fn bootstrap_admin(
+    db: &Database,
+    input: BootstrapAdminInput,
+) -> Result<BootstrapAdminResult, Box<dyn std::error::Error>> {
+    let username = input.username.trim().to_string();
+    let display_name = input.display_name.trim().to_string();
+    let email = input.email.trim().to_string();
+    if username.is_empty() {
+        return Err("admin username must not be empty".into());
+    }
+    if email.is_empty() {
+        return Err("admin email must not be empty".into());
+    }
+    if input.password.chars().count() < MIN_ADMIN_PASSWORD_LEN {
+        return Err(
+            format!("admin password must be at least {MIN_ADMIN_PASSWORD_LEN} characters").into(),
+        );
+    }
+
+    let now = Utc::now();
+    let (root, root_created) = match db.get_entity_by_path("/root/").await? {
+        Some(existing) => (existing, false),
+        None => {
+            let root = Entity {
+                id: Uuid::new_v4(),
+                parent_id: None,
+                slug: "root".into(),
+                name: "Root".into(),
+                path: EntityPath::root(),
+                created_at: now,
+            };
+            db.create_entity(&root).await?;
+            (root, true)
+        }
+    };
+
+    let mut admin_role_id = None;
+    for role in default_roles() {
+        let existing = db.get_role_by_name(&role.name).await?;
+        let id = match existing {
+            Some(r) => r.id,
+            None => {
+                db.create_role(&role).await?;
+                role.id
+            }
+        };
+        if role.name == "admin" {
+            admin_role_id = Some(id);
+        }
+    }
+    let admin_role_id = admin_role_id.ok_or("admin role missing")?;
+
+    let (user_id, user_created) = match db.get_user_by_username(&username).await? {
+        Some(existing) => (existing.id, false),
+        None => {
+            let user = UserRecord {
+                id: Uuid::new_v4(),
+                username: username.clone(),
+                display_name: if display_name.is_empty() {
+                    username.clone()
+                } else {
+                    display_name
+                },
+                email,
+                password_hash: hash_password(&input.password)?,
+                active: true,
+                created_at: now,
+            };
+            db.create_user(&user).await?;
+            (user.id, true)
+        }
+    };
+
+    let already_assigned = db
+        .list_role_assignments(user_id)
+        .await?
+        .iter()
+        .any(|a| a.entity_id == root.id && a.role_id == admin_role_id && a.recursive);
+    if !already_assigned {
+        db.assign_role(user_id, root.id, admin_role_id, true)
+            .await?;
+    }
+
+    Ok(BootstrapAdminResult {
+        root_created,
+        user_created,
+        username,
+    })
 }
