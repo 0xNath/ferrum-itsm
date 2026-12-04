@@ -77,7 +77,9 @@ impl HashChain {
         hasher.update(b"|");
         hasher.update(payload_json.as_bytes());
         hasher.update(b"|");
-        hasher.update(created_at.to_rfc3339().as_bytes());
+        // Use microsecond precision so SHA-256 hashes round-trip identically
+        // across SQLite TEXT and PostgreSQL TIMESTAMPTZ (6 fractional digits).
+        hasher.update(created_at.timestamp_micros().to_string().as_bytes());
         hasher.update(b"|");
         hasher.update(prev_hash.as_bytes());
         hex::encode(hasher.finalize())
@@ -196,8 +198,16 @@ mod tests {
         let mut tampered = e1.clone();
         tampered.payload_json = "{\"tampered\":true}".to_string();
         assert!(matches!(
-            HashChain::verify(&[tampered, e2]),
+            HashChain::verify(&[tampered, e2.clone()]),
             Err(AuditError::HashMismatch { .. })
         ));
+
+        // PostgreSQL TIMESTAMPTZ truncates timestamps to microsecond precision;
+        // verify hash chain remains valid after sub-microsecond truncation.
+        let mut pg_roundtrip = e1;
+        pg_roundtrip.created_at =
+            DateTime::<Utc>::from_timestamp_micros(pg_roundtrip.created_at.timestamp_micros())
+                .unwrap();
+        assert!(HashChain::verify(&[pg_roundtrip, e2]).is_ok());
     }
 }
