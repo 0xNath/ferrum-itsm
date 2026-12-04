@@ -368,6 +368,158 @@ pub trait CmdbRepo: Send + Sync {
     async fn update_drift_finding(&self, finding: &DriftFindingRecord) -> Result<(), DbError>;
 }
 
+// --- Workflows, Forms, Freeze Windows & Projects Records + Repository ---
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowDefinitionRecord {
+    pub id: Uuid,
+    pub slug: String,
+    pub name: String,
+    pub entity_id: Uuid,
+    pub entity_path: String,
+    pub target_kind: String,
+    pub version: i32,
+    pub nodes_json: String,
+    pub edges_json: String,
+    pub enabled: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowInstanceRecord {
+    pub id: Uuid,
+    pub definition_id: Uuid,
+    pub definition_slug: String,
+    pub entity_id: Uuid,
+    pub entity_path: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub status: String,
+    pub current_node_id: String,
+    pub context_json: String,
+    pub trace_json: String,
+    pub requester_id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowApprovalRecord {
+    pub id: Uuid,
+    pub instance_id: Uuid,
+    pub node_id: String,
+    pub approver_role: String,
+    pub quorum_required: i32,
+    pub total_approvers: i32,
+    pub allow_self_approval: bool,
+    pub status: String,
+    pub decisions_json: String,
+    pub escalate_to_role: Option<String>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormDefinitionRecord {
+    pub id: Uuid,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub entity_id: Uuid,
+    pub entity_path: String,
+    pub target_kind: String,
+    pub workflow_definition_id: Option<Uuid>,
+    pub questions_json: String,
+    pub enabled: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreezeWindowRecord {
+    pub id: Uuid,
+    pub entity_id: Uuid,
+    pub entity_path: String,
+    pub name: String,
+    pub reason: String,
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+    pub enforcement: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectRecord {
+    pub id: Uuid,
+    pub entity_id: Uuid,
+    pub entity_path: String,
+    pub name: String,
+    pub description: String,
+    pub stage: String,
+    pub budget: f64,
+    pub owner_id: Uuid,
+    pub linked_workflow_instance_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[async_trait]
+pub trait WorkflowRepo: Send + Sync {
+    async fn upsert_workflow_definition(
+        &self,
+        def: &WorkflowDefinitionRecord,
+    ) -> Result<(), DbError>;
+    async fn get_workflow_definition(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<WorkflowDefinitionRecord>, DbError>;
+    async fn get_workflow_definition_by_slug(
+        &self,
+        slug: &str,
+    ) -> Result<Option<WorkflowDefinitionRecord>, DbError>;
+    async fn list_workflow_definitions(&self) -> Result<Vec<WorkflowDefinitionRecord>, DbError>;
+
+    async fn create_workflow_instance(&self, inst: &WorkflowInstanceRecord) -> Result<(), DbError>;
+    async fn get_workflow_instance(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<WorkflowInstanceRecord>, DbError>;
+    async fn list_workflow_instances(&self) -> Result<Vec<WorkflowInstanceRecord>, DbError>;
+    async fn update_workflow_instance(&self, inst: &WorkflowInstanceRecord) -> Result<(), DbError>;
+
+    async fn create_workflow_approval(&self, appr: &WorkflowApprovalRecord) -> Result<(), DbError>;
+    async fn get_workflow_approval(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<WorkflowApprovalRecord>, DbError>;
+    async fn list_workflow_approvals(
+        &self,
+        status: Option<&str>,
+    ) -> Result<Vec<WorkflowApprovalRecord>, DbError>;
+    async fn list_approvals_for_instance(
+        &self,
+        instance_id: Uuid,
+    ) -> Result<Vec<WorkflowApprovalRecord>, DbError>;
+    async fn update_workflow_approval(&self, appr: &WorkflowApprovalRecord) -> Result<(), DbError>;
+
+    async fn upsert_form_definition(&self, form: &FormDefinitionRecord) -> Result<(), DbError>;
+    async fn get_form_definition_by_slug(
+        &self,
+        slug: &str,
+    ) -> Result<Option<FormDefinitionRecord>, DbError>;
+    async fn list_form_definitions(&self) -> Result<Vec<FormDefinitionRecord>, DbError>;
+
+    async fn create_freeze_window(&self, fw: &FreezeWindowRecord) -> Result<(), DbError>;
+    async fn list_freeze_windows(&self) -> Result<Vec<FreezeWindowRecord>, DbError>;
+
+    async fn create_project(&self, proj: &ProjectRecord) -> Result<(), DbError>;
+    async fn get_project(&self, id: Uuid) -> Result<Option<ProjectRecord>, DbError>;
+    async fn list_projects(&self) -> Result<Vec<ProjectRecord>, DbError>;
+    async fn update_project(&self, proj: &ProjectRecord) -> Result<(), DbError>;
+}
+
 pub fn parse_permissions_json(json: &str) -> Result<BTreeSet<Permission>, DbError> {
     let raw: Vec<String> =
         serde_json::from_str(json).map_err(|e| DbError::Integrity(e.to_string()))?;

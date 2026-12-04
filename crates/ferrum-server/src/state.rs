@@ -21,6 +21,7 @@ use ferrum_mail::{
     format_ticket_message_id, format_ticket_subject,
 };
 use ferrum_tickets::{Followup, SlaPolicy, Ticket, TicketService};
+use ferrum_workflows::WorkflowService;
 use tokio::sync::RwLock;
 use tracing::warn;
 
@@ -35,6 +36,7 @@ pub struct AppState {
     pub bus: Arc<InMemoryBus>,
     pub tickets: TicketService<Database, InMemoryBus>,
     pub cmdb: CmdbService<Database, InMemoryBus>,
+    pub workflows: WorkflowService<Database, InMemoryBus>,
     pub modules: Arc<ModuleRegistry>,
     pub blobs: Arc<dyn BlobStore>,
     pub mail_sender: Option<Arc<dyn MailSender>>,
@@ -74,6 +76,7 @@ impl AppState {
         let db = Arc::new(db);
         let tickets = TicketService::new(db.clone(), bus.clone(), SlaPolicy::default());
         let cmdb = CmdbService::new(db.clone(), bus.clone());
+        let workflows = WorkflowService::new(db.clone(), bus.clone());
         let modules = Arc::new(config.modules.to_registry());
         let oidc: Option<Arc<dyn OidcClient>> = match &config.auth.oidc {
             Some(cfg) if cfg.enabled => Some(Arc::new(HttpOidcClient::new(cfg.clone()))),
@@ -143,6 +146,7 @@ impl AppState {
             bus,
             tickets,
             cmdb,
+            workflows,
             modules,
             blobs,
             mail_sender,

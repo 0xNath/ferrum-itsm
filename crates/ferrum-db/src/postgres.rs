@@ -10,10 +10,12 @@ use uuid::Uuid;
 
 use crate::repo::{
     AttachmentRecord, AttachmentRepo, AuditRepo, CiItemRecord, CiRelationRecord, CiTypeRecord,
-    CmdbRepo, DbError, DriftFindingRecord, EntityRepo, FollowupRecord, NewAuditEntry,
-    OidcAssignmentInput, OidcUpsertOutcome, OidcUserUpsert, QuickView, SSO_PASSWORD_MARKER,
-    TERMINAL_STATUSES, TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo,
-    parse_permissions_json, sanitize_username, search_tokens, serialize_permissions_json,
+    CmdbRepo, DbError, DriftFindingRecord, EntityRepo, FollowupRecord, FormDefinitionRecord,
+    FreezeWindowRecord, NewAuditEntry, OidcAssignmentInput, OidcUpsertOutcome, OidcUserUpsert,
+    ProjectRecord, QuickView, SSO_PASSWORD_MARKER, TERMINAL_STATUSES, TicketRecord, TicketRepo,
+    TicketSearchFilter, UserRecord, UserRepo, WorkflowApprovalRecord, WorkflowDefinitionRecord,
+    WorkflowInstanceRecord, WorkflowRepo, parse_permissions_json, sanitize_username, search_tokens,
+    serialize_permissions_json,
 };
 
 static POSTGRES_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/postgres");
@@ -1152,5 +1154,510 @@ fn row_to_drift_finding(r: sqlx::postgres::PgRow) -> Result<DriftFindingRecord, 
         detected_at: r.try_get("detected_at")?,
         resolved_at: r.try_get("resolved_at")?,
         resolved_by: r.try_get("resolved_by")?,
+    })
+}
+
+#[async_trait]
+impl WorkflowRepo for PostgresStore {
+    async fn upsert_workflow_definition(
+        &self,
+        def: &WorkflowDefinitionRecord,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO workflow_definitions (
+                id, slug, name, entity_id, entity_path, target_kind, version,
+                nodes_json, edges_json, enabled, created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+             ON CONFLICT(slug) DO UPDATE SET
+                name = EXCLUDED.name,
+                target_kind = EXCLUDED.target_kind,
+                version = EXCLUDED.version,
+                nodes_json = EXCLUDED.nodes_json,
+                edges_json = EXCLUDED.edges_json,
+                enabled = EXCLUDED.enabled,
+                updated_at = EXCLUDED.updated_at",
+        )
+        .bind(def.id)
+        .bind(&def.slug)
+        .bind(&def.name)
+        .bind(def.entity_id)
+        .bind(&def.entity_path)
+        .bind(&def.target_kind)
+        .bind(def.version)
+        .bind(&def.nodes_json)
+        .bind(&def.edges_json)
+        .bind(def.enabled)
+        .bind(def.created_at)
+        .bind(def.updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_workflow_definition(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<WorkflowDefinitionRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, slug, name, entity_id, entity_path, target_kind, version,
+                    nodes_json, edges_json, enabled, created_at, updated_at
+             FROM workflow_definitions WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_workflow_def).transpose()
+    }
+
+    async fn get_workflow_definition_by_slug(
+        &self,
+        slug: &str,
+    ) -> Result<Option<WorkflowDefinitionRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, slug, name, entity_id, entity_path, target_kind, version,
+                    nodes_json, edges_json, enabled, created_at, updated_at
+             FROM workflow_definitions WHERE slug = $1",
+        )
+        .bind(slug)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_workflow_def).transpose()
+    }
+
+    async fn list_workflow_definitions(&self) -> Result<Vec<WorkflowDefinitionRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, slug, name, entity_id, entity_path, target_kind, version,
+                    nodes_json, edges_json, enabled, created_at, updated_at
+             FROM workflow_definitions ORDER BY name ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_workflow_def).collect()
+    }
+
+    async fn create_workflow_instance(&self, inst: &WorkflowInstanceRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO workflow_instances (
+                id, definition_id, definition_slug, entity_id, entity_path,
+                target_type, target_id, status, current_node_id, context_json,
+                trace_json, requester_id, created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+        )
+        .bind(inst.id)
+        .bind(inst.definition_id)
+        .bind(&inst.definition_slug)
+        .bind(inst.entity_id)
+        .bind(&inst.entity_path)
+        .bind(&inst.target_type)
+        .bind(&inst.target_id)
+        .bind(&inst.status)
+        .bind(&inst.current_node_id)
+        .bind(&inst.context_json)
+        .bind(&inst.trace_json)
+        .bind(inst.requester_id)
+        .bind(inst.created_at)
+        .bind(inst.updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_workflow_instance(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<WorkflowInstanceRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, definition_id, definition_slug, entity_id, entity_path,
+                    target_type, target_id, status, current_node_id, context_json,
+                    trace_json, requester_id, created_at, updated_at
+             FROM workflow_instances WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_workflow_inst).transpose()
+    }
+
+    async fn list_workflow_instances(&self) -> Result<Vec<WorkflowInstanceRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, definition_id, definition_slug, entity_id, entity_path,
+                    target_type, target_id, status, current_node_id, context_json,
+                    trace_json, requester_id, created_at, updated_at
+             FROM workflow_instances ORDER BY created_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_workflow_inst).collect()
+    }
+
+    async fn update_workflow_instance(&self, inst: &WorkflowInstanceRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE workflow_instances
+             SET status = $1, current_node_id = $2, context_json = $3, trace_json = $4, updated_at = $5
+             WHERE id = $6",
+        )
+        .bind(&inst.status)
+        .bind(&inst.current_node_id)
+        .bind(&inst.context_json)
+        .bind(&inst.trace_json)
+        .bind(inst.updated_at)
+        .bind(inst.id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn create_workflow_approval(&self, appr: &WorkflowApprovalRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO workflow_approvals (
+                id, instance_id, node_id, approver_role, quorum_required, total_approvers,
+                allow_self_approval, status, decisions_json, escalate_to_role,
+                due_at, decided_at, created_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+        )
+        .bind(appr.id)
+        .bind(appr.instance_id)
+        .bind(&appr.node_id)
+        .bind(&appr.approver_role)
+        .bind(appr.quorum_required)
+        .bind(appr.total_approvers)
+        .bind(appr.allow_self_approval)
+        .bind(&appr.status)
+        .bind(&appr.decisions_json)
+        .bind(&appr.escalate_to_role)
+        .bind(appr.due_at)
+        .bind(appr.decided_at)
+        .bind(appr.created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_workflow_approval(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<WorkflowApprovalRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, instance_id, node_id, approver_role, quorum_required, total_approvers,
+                    allow_self_approval, status, decisions_json, escalate_to_role,
+                    due_at, decided_at, created_at
+             FROM workflow_approvals WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_workflow_appr).transpose()
+    }
+
+    async fn list_workflow_approvals(
+        &self,
+        status: Option<&str>,
+    ) -> Result<Vec<WorkflowApprovalRecord>, DbError> {
+        let rows = if let Some(st) = status {
+            sqlx::query(
+                "SELECT id, instance_id, node_id, approver_role, quorum_required, total_approvers,
+                        allow_self_approval, status, decisions_json, escalate_to_role,
+                        due_at, decided_at, created_at
+                 FROM workflow_approvals WHERE status = $1 ORDER BY created_at DESC",
+            )
+            .bind(st)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT id, instance_id, node_id, approver_role, quorum_required, total_approvers,
+                        allow_self_approval, status, decisions_json, escalate_to_role,
+                        due_at, decided_at, created_at
+                 FROM workflow_approvals ORDER BY created_at DESC",
+            )
+            .fetch_all(&self.pool)
+            .await?
+        };
+        rows.into_iter().map(row_to_workflow_appr).collect()
+    }
+
+    async fn list_approvals_for_instance(
+        &self,
+        instance_id: Uuid,
+    ) -> Result<Vec<WorkflowApprovalRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, instance_id, node_id, approver_role, quorum_required, total_approvers,
+                    allow_self_approval, status, decisions_json, escalate_to_role,
+                    due_at, decided_at, created_at
+             FROM workflow_approvals WHERE instance_id = $1 ORDER BY created_at ASC",
+        )
+        .bind(instance_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_workflow_appr).collect()
+    }
+
+    async fn update_workflow_approval(&self, appr: &WorkflowApprovalRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE workflow_approvals
+             SET status = $1, decisions_json = $2, decided_at = $3
+             WHERE id = $4",
+        )
+        .bind(&appr.status)
+        .bind(&appr.decisions_json)
+        .bind(appr.decided_at)
+        .bind(appr.id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn upsert_form_definition(&self, form: &FormDefinitionRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO form_definitions (
+                id, slug, name, description, entity_id, entity_path, target_kind,
+                workflow_definition_id, questions_json, enabled, created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+             ON CONFLICT(slug) DO UPDATE SET
+                name = EXCLUDED.name,
+                description = EXCLUDED.description,
+                target_kind = EXCLUDED.target_kind,
+                workflow_definition_id = EXCLUDED.workflow_definition_id,
+                questions_json = EXCLUDED.questions_json,
+                enabled = EXCLUDED.enabled,
+                updated_at = EXCLUDED.updated_at",
+        )
+        .bind(form.id)
+        .bind(&form.slug)
+        .bind(&form.name)
+        .bind(&form.description)
+        .bind(form.entity_id)
+        .bind(&form.entity_path)
+        .bind(&form.target_kind)
+        .bind(form.workflow_definition_id)
+        .bind(&form.questions_json)
+        .bind(form.enabled)
+        .bind(form.created_at)
+        .bind(form.updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_form_definition_by_slug(
+        &self,
+        slug: &str,
+    ) -> Result<Option<FormDefinitionRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, slug, name, description, entity_id, entity_path, target_kind,
+                    workflow_definition_id, questions_json, enabled, created_at, updated_at
+             FROM form_definitions WHERE slug = $1",
+        )
+        .bind(slug)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_form_def).transpose()
+    }
+
+    async fn list_form_definitions(&self) -> Result<Vec<FormDefinitionRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, slug, name, description, entity_id, entity_path, target_kind,
+                    workflow_definition_id, questions_json, enabled, created_at, updated_at
+             FROM form_definitions ORDER BY name ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_form_def).collect()
+    }
+
+    async fn create_freeze_window(&self, fw: &FreezeWindowRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO freeze_windows (
+                id, entity_id, entity_path, name, reason, starts_at, ends_at, enforcement, created_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        )
+        .bind(fw.id)
+        .bind(fw.entity_id)
+        .bind(&fw.entity_path)
+        .bind(&fw.name)
+        .bind(&fw.reason)
+        .bind(fw.starts_at)
+        .bind(fw.ends_at)
+        .bind(&fw.enforcement)
+        .bind(fw.created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn list_freeze_windows(&self) -> Result<Vec<FreezeWindowRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, entity_id, entity_path, name, reason, starts_at, ends_at, enforcement, created_at
+             FROM freeze_windows ORDER BY starts_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_freeze_window).collect()
+    }
+
+    async fn create_project(&self, proj: &ProjectRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO projects (
+                id, entity_id, entity_path, name, description, stage, budget,
+                owner_id, linked_workflow_instance_id, created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        )
+        .bind(proj.id)
+        .bind(proj.entity_id)
+        .bind(&proj.entity_path)
+        .bind(&proj.name)
+        .bind(&proj.description)
+        .bind(&proj.stage)
+        .bind(proj.budget)
+        .bind(proj.owner_id)
+        .bind(proj.linked_workflow_instance_id)
+        .bind(proj.created_at)
+        .bind(proj.updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_project(&self, id: Uuid) -> Result<Option<ProjectRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, entity_id, entity_path, name, description, stage, budget,
+                    owner_id, linked_workflow_instance_id, created_at, updated_at
+             FROM projects WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_project).transpose()
+    }
+
+    async fn list_projects(&self) -> Result<Vec<ProjectRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, entity_id, entity_path, name, description, stage, budget,
+                    owner_id, linked_workflow_instance_id, created_at, updated_at
+             FROM projects ORDER BY created_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_project).collect()
+    }
+
+    async fn update_project(&self, proj: &ProjectRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE projects
+             SET name = $1, description = $2, stage = $3, budget = $4,
+                 linked_workflow_instance_id = $5, updated_at = $6
+             WHERE id = $7",
+        )
+        .bind(&proj.name)
+        .bind(&proj.description)
+        .bind(&proj.stage)
+        .bind(proj.budget)
+        .bind(proj.linked_workflow_instance_id)
+        .bind(proj.updated_at)
+        .bind(proj.id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+fn row_to_workflow_def(r: sqlx::postgres::PgRow) -> Result<WorkflowDefinitionRecord, DbError> {
+    Ok(WorkflowDefinitionRecord {
+        id: r.try_get("id")?,
+        slug: r.try_get("slug")?,
+        name: r.try_get("name")?,
+        entity_id: r.try_get("entity_id")?,
+        entity_path: r.try_get("entity_path")?,
+        target_kind: r.try_get("target_kind")?,
+        version: r.try_get("version")?,
+        nodes_json: r.try_get("nodes_json")?,
+        edges_json: r.try_get("edges_json")?,
+        enabled: r.try_get("enabled")?,
+        created_at: r.try_get("created_at")?,
+        updated_at: r.try_get("updated_at")?,
+    })
+}
+
+fn row_to_workflow_inst(r: sqlx::postgres::PgRow) -> Result<WorkflowInstanceRecord, DbError> {
+    Ok(WorkflowInstanceRecord {
+        id: r.try_get("id")?,
+        definition_id: r.try_get("definition_id")?,
+        definition_slug: r.try_get("definition_slug")?,
+        entity_id: r.try_get("entity_id")?,
+        entity_path: r.try_get("entity_path")?,
+        target_type: r.try_get("target_type")?,
+        target_id: r.try_get("target_id")?,
+        status: r.try_get("status")?,
+        current_node_id: r.try_get("current_node_id")?,
+        context_json: r.try_get("context_json")?,
+        trace_json: r.try_get("trace_json")?,
+        requester_id: r.try_get("requester_id")?,
+        created_at: r.try_get("created_at")?,
+        updated_at: r.try_get("updated_at")?,
+    })
+}
+
+fn row_to_workflow_appr(r: sqlx::postgres::PgRow) -> Result<WorkflowApprovalRecord, DbError> {
+    Ok(WorkflowApprovalRecord {
+        id: r.try_get("id")?,
+        instance_id: r.try_get("instance_id")?,
+        node_id: r.try_get("node_id")?,
+        approver_role: r.try_get("approver_role")?,
+        quorum_required: r.try_get("quorum_required")?,
+        total_approvers: r.try_get("total_approvers")?,
+        allow_self_approval: r.try_get("allow_self_approval")?,
+        status: r.try_get("status")?,
+        decisions_json: r.try_get("decisions_json")?,
+        escalate_to_role: r.try_get("escalate_to_role")?,
+        due_at: r.try_get("due_at")?,
+        decided_at: r.try_get("decided_at")?,
+        created_at: r.try_get("created_at")?,
+    })
+}
+
+fn row_to_form_def(r: sqlx::postgres::PgRow) -> Result<FormDefinitionRecord, DbError> {
+    Ok(FormDefinitionRecord {
+        id: r.try_get("id")?,
+        slug: r.try_get("slug")?,
+        name: r.try_get("name")?,
+        description: r.try_get("description")?,
+        entity_id: r.try_get("entity_id")?,
+        entity_path: r.try_get("entity_path")?,
+        target_kind: r.try_get("target_kind")?,
+        workflow_definition_id: r.try_get("workflow_definition_id")?,
+        questions_json: r.try_get("questions_json")?,
+        enabled: r.try_get("enabled")?,
+        created_at: r.try_get("created_at")?,
+        updated_at: r.try_get("updated_at")?,
+    })
+}
+
+fn row_to_freeze_window(r: sqlx::postgres::PgRow) -> Result<FreezeWindowRecord, DbError> {
+    Ok(FreezeWindowRecord {
+        id: r.try_get("id")?,
+        entity_id: r.try_get("entity_id")?,
+        entity_path: r.try_get("entity_path")?,
+        name: r.try_get("name")?,
+        reason: r.try_get("reason")?,
+        starts_at: r.try_get("starts_at")?,
+        ends_at: r.try_get("ends_at")?,
+        enforcement: r.try_get("enforcement")?,
+        created_at: r.try_get("created_at")?,
+    })
+}
+
+fn row_to_project(r: sqlx::postgres::PgRow) -> Result<ProjectRecord, DbError> {
+    Ok(ProjectRecord {
+        id: r.try_get("id")?,
+        entity_id: r.try_get("entity_id")?,
+        entity_path: r.try_get("entity_path")?,
+        name: r.try_get("name")?,
+        description: r.try_get("description")?,
+        stage: r.try_get("stage")?,
+        budget: r.try_get("budget")?,
+        owner_id: r.try_get("owner_id")?,
+        linked_workflow_instance_id: r.try_get("linked_workflow_instance_id")?,
+        created_at: r.try_get("created_at")?,
+        updated_at: r.try_get("updated_at")?,
     })
 }

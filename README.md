@@ -9,9 +9,10 @@
 
 ## Highlights
 
-- **100% Greenfield**: Zero legacy SQL or PHP debt; clean Cargo workspace (`ferrum-core`, `ferrum-blobs`, `ferrum-mail`, `ferrum-db`, `ferrum-tickets`, `ferrum-cmdb`, `ferrum-webhooks`, `ferrum-server`).
+- **100% Greenfield**: Zero legacy SQL or PHP debt; clean Cargo workspace (`ferrum-core`, `ferrum-blobs`, `ferrum-mail`, `ferrum-db`, `ferrum-tickets`, `ferrum-cmdb`, `ferrum-workflows`, `ferrum-webhooks`, `ferrum-server`).
 - **PostgreSQL + SQLite**: Run a single self-contained binary with embedded migrations on SQLite for instant evaluation/edge deployments, or PostgreSQL 16+ for production.
-- **Hierarchical Entities & Type-Safe RBAC**: Materialized paths (`/root/corp/fr/`), granular permissions (`ticket:read`, `ticket:write`, `ticket:assign`, `ticket:read_private`, `change:approve`, `entity:admin`, `audit:read`, `webhook:manage`, `cmdb:read`, `cmdb:write`, `cmdb:reconcile`) enforced at the type boundary via `AuthorizedContext`.
+- **Hierarchical Entities & Type-Safe RBAC**: Materialized paths (`/root/corp/fr/`), granular permissions (`ticket:read`, `ticket:write`, `ticket:assign`, `ticket:read_private`, `change:approve`, `entity:admin`, `audit:read`, `webhook:manage`, `cmdb:read`, `cmdb:write`, `cmdb:reconcile`, `workflow:read`, `workflow:manage`, `project:manage`) enforced at the type boundary via `AuthorizedContext`.
+- **Dynamic Forms, DAG Workflow Engine & Project Stage-Gates (`ferrum-workflows`)**: Pure-Rust Kahn-validated DAG engine with zero-`eval` typed expression AST (`==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, `in`, `contains`), deterministic dry-run simulator & interactive SVG visual designer (`/workflows`, built purely via `document.createElementNS` under strict CSP), N-of-M parallel quorum with anti-self-approval & SLA escalation, entity-scoped Change Freeze Windows & deterministic CMDB-aware Change Risk Scorer (`0–100`), HITL-gated outbound n8n webhooks, Self-Service Dynamic Forms (`/forms`), and Project Stage-Gate Governance (`/projects`).
 - **Unified CMDB & Business-Service Impact Graph (`ferrum-cmdb`)**: Schema-validated typed CIs (`server`, `workstation`, `network_device`, `business_service`, `application`, `certificate`, `license`), cycle-safe BFS blast-radius analysis (`0–100` impact score), HMAC-SHA256 `glpi-agent-rs` telemetry ingestion (`POST /api/v1/cmdb/ingest`), read-only SSRF-guarded Dynatrace Entities API v2 adapter, and zero-blind-delete HITL Drift / Shadow IT reconciliation sealed in the SHA-256 audit chain.
 - **ITIL Core**: Incidents, Requests, and Changes with explicit state transitions, ITIL Impact x Urgency priority matrix, deterministic business-hours SLA engine (TTO/TTR + pause-on-Pending), and strictly isolated public/private followups.
 - **Pluggable `BlobStore` & Zero-Egress `SecretGuard`**: Content-addressed SHA-256 local storage (or S3/MinIO with pure-Rust AWS SigV4) paired with an offline pure-Rust scanner that detects/redacts/blocks IBANs, payment cards, French NIR (including Corsican `2A`/`2B`), API tokens, private keys, and connection strings across tickets, followups, emails, and text attachments.
@@ -44,6 +45,12 @@ Captured from a live `ferrum-itsm --seed-demo` instance:
 
 ### CI Detail & Business-Service Blast Radius (`/cmdb/{id}`)
 ![CMDB Detail](docs/img/cmdb-detail.png)
+
+### Algorithmic DAG Workflow Designer & Dry-Run Simulator (`/workflows`)
+![Algorithmic DAG Workflow Designer](docs/img/workflow-designer.png)
+
+### Self-Service Dynamic Form Catalog (`/forms`)
+![Self-Service Dynamic Form Catalog](docs/img/forms-portal.png)
 
 ## 1-Binary Quickstart
 

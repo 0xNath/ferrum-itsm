@@ -45,6 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = AppConfig::load(cli.config.as_deref())?;
     if cli.seed_demo && cli.config.is_none() {
         config.modules.cmdb = true;
+        config.modules.workflows = true;
     }
 
     if cli.check {

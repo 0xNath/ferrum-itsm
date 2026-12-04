@@ -47,7 +47,7 @@ session_ttl_hours = 12
 tickets = true
 webhooks = true
 cmdb = true
-workflows = false
+workflows = true
 knowledge_base = false
 sovereign_ai = false
 

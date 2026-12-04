@@ -173,3 +173,10 @@ async fn postgres_cmdb_roundtrip() {
         common::cmdb_scenario(&db).await;
     }
 }
+
+#[tokio::test]
+async fn postgres_workflows_roundtrip() {
+    if let Some(db) = pg_db("postgres workflows").await {
+        common::workflows_scenario(&db).await;
+    }
+}

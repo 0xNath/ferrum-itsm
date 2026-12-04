@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}DAG Workflow Designer &amp; Approvals - Ferrum ITSM{% endblock %}
+{% block content %}
+<div class="kpi-row">
+  <div class="kpi">
+    <div class="kpi-label">Validated DAG Templates</div>
+    <div class="kpi-value">{{ total_workflows }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Active Instances</div>
+    <div class="kpi-value">{{ active_instances_count }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Pending Approvals</div>
+    <div class="kpi-value">{{ pending_approvals.len() }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Expression Engine</div>
+    <div class="kpi-value">Zero-eval AST</div>
+  </div>
+</div>
+
+{% if !message.is_empty() %}
+<div class="alert alert-info">{{ message }}</div>
+{% endif %}
+
+<div class="card" id="wf-designer-root" data-workflows="{{ workflows_json }}">
+  <div class="wf-header">
+    <div>
+      <h1 class="card-title">Algorithmic DAG Workflow Designer &amp; Dry-Run Simulator</h1>
+      <p class="muted">Select a validated workflow template, tune simulation context, and dry-run to inspect the deterministic execution trace.</p>
+    </div>
+    <div class="inline-actions">
+      <label class="form-label" for="wf-template-select">Workflow:</label>
+      <select class="form-control" id="wf-template-select">
+        {% for wf in workflows %}
+        <option value="{{ wf.id }}">{{ wf.name }} ({{ wf.target_kind }} · {{ wf.node_count }} nodes)</option>
+        {% endfor %}
+      </select>
+      <button class="btn btn-primary" id="wf-simulate-btn" type="button">Run Dry-Run Simulation</button>
+    </div>
+  </div>
+
+  <div class="wf-sim-controls">
+    <div class="form-group">
+      <label class="form-label" for="wf-ctx-json">Simulation Context (JSON)</label>
+      <textarea class="form-control mono" id="wf-ctx-json" rows="3">{"change":{"risk_score":82,"in_freeze":true},"form":{"amount":2400},"project":{"budget":45000}}</textarea>
+    </div>
+    <div class="wf-sim-summary" id="wf-sim-summary">
+      <div class="kpi-label">Dry-Run Trace</div>
+      <p class="muted" id="wf-sim-status">Click "Run Dry-Run Simulation" to highlight executed nodes &amp; edges.</p>
+      <ul class="wf-trace-list" id="wf-trace-list"></ul>
+    </div>
+  </div>
+
+  <div class="wf-canvas-wrap">
+    <svg id="wf-svg-canvas" class="wf-svg-canvas" viewBox="0 0 1440 340" role="img" aria-label="Workflow DAG Canvas"></svg>
+  </div>
+</div>
+
+<div class="card">
+  <h2 class="card-title">Pending Human Approvals Inbox</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Workflow</th>
+        <th>Step Node</th>
+        <th>Approver Role</th>
+        <th>Quorum</th>
+        <th>Entity</th>
+        <th>SLA Due</th>
+        <th>Decision (HITL)</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% if pending_approvals.is_empty() %}
+      <tr>
+        <td colspan="7" class="muted">No pending approvals in your entity scope.</td>
+      </tr>
+      {% else %}
+      {% for item in pending_approvals %}
+      <tr>
+        <td class="mono">{{ item.workflow_slug }}</td>
+        <td><span class="badge">{{ item.node_id }}</span></td>
+        <td><span class="badge badge-medium">{{ item.approver_role }}</span></td>
+        <td class="mono">{{ item.quorum_progress }}</td>
+        <td class="mono">{{ item.entity_path }}</td>
+        <td class="muted">{{ item.due_at }}</td>
+        <td>
+          <div class="inline-actions">
+            <form method="post" action="/approvals/{{ item.approval_id }}/decide">
+              <input type="hidden" name="decision" value="approve">
+              <input type="hidden" name="comment" value="Approved via inbox">
+              <button class="btn btn-primary btn-sm" type="submit">Approve</button>
+            </form>
+            <form method="post" action="/approvals/{{ item.approval_id }}/decide">
+              <input type="hidden" name="decision" value="reject">
+              <input type="hidden" name="comment" value="Rejected via inbox">
+              <button class="btn btn-danger btn-sm" type="submit">Reject</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+      {% endif %}
+    </tbody>
+  </table>
+</div>
+
+<script src="/static/js/workflow-designer.js" defer></script>
+{% endblock %}

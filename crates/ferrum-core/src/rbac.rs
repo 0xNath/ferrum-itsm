@@ -32,6 +32,12 @@ pub enum Permission {
     CmdbWrite,
     #[serde(rename = "cmdb:reconcile")]
     CmdbReconcile,
+    #[serde(rename = "workflow:read")]
+    WorkflowRead,
+    #[serde(rename = "workflow:manage")]
+    WorkflowManage,
+    #[serde(rename = "project:manage")]
+    ProjectManage,
 }
 
 impl Permission {
@@ -48,6 +54,9 @@ impl Permission {
             Self::CmdbRead => "cmdb:read",
             Self::CmdbWrite => "cmdb:write",
             Self::CmdbReconcile => "cmdb:reconcile",
+            Self::WorkflowRead => "workflow:read",
+            Self::WorkflowManage => "workflow:manage",
+            Self::ProjectManage => "project:manage",
         }
     }
 
@@ -64,6 +73,9 @@ impl Permission {
             "cmdb:read" => Some(Self::CmdbRead),
             "cmdb:write" => Some(Self::CmdbWrite),
             "cmdb:reconcile" => Some(Self::CmdbReconcile),
+            "workflow:read" => Some(Self::WorkflowRead),
+            "workflow:manage" => Some(Self::WorkflowManage),
+            "project:manage" => Some(Self::ProjectManage),
             _ => None,
         }
     }
@@ -81,6 +93,9 @@ impl Permission {
             Self::CmdbRead,
             Self::CmdbWrite,
             Self::CmdbReconcile,
+            Self::WorkflowRead,
+            Self::WorkflowManage,
+            Self::ProjectManage,
         ])
     }
 }

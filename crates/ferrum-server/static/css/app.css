@@ -411,3 +411,163 @@ body {
 .impact-card {
   border-left: 4px solid var(--tblr-primary);
 }
+
+/* --- v0.4: Algorithmic DAG Workflow Designer, Forms & Projects --- */
+.alert-info {
+  background: #e0f2fe;
+  color: #075985;
+  border: 1px solid #bae6fd;
+  padding: 0.65rem 1rem;
+  border-radius: var(--tblr-radius);
+  margin-bottom: 1rem;
+}
+
+.wf-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.wf-sim-controls {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.wf-sim-summary {
+  background: #f8fafc;
+  border: 1px solid var(--tblr-border);
+  border-radius: var(--tblr-radius);
+  padding: 0.75rem 1rem;
+}
+
+.wf-trace-list {
+  margin: 0.4rem 0 0 1.1rem;
+  padding: 0;
+  font-size: 0.85rem;
+}
+
+.wf-canvas-wrap {
+  width: 100%;
+  overflow-x: auto;
+  background: #f8fafc;
+  border: 1px solid var(--tblr-border);
+  border-radius: var(--tblr-radius);
+  padding: 0.5rem;
+}
+
+.wf-svg-canvas {
+  width: 100%;
+  min-height: 290px;
+  display: block;
+}
+
+.wf-edge {
+  fill: none;
+  stroke: #94a3b8;
+  stroke-width: 2;
+}
+
+.wf-edge-active {
+  stroke: #16a34a;
+  stroke-width: 3;
+}
+
+.wf-edge-label {
+  font-size: 10px;
+  fill: #64748b;
+}
+
+.wf-edge-label-active {
+  fill: #15803d;
+  font-weight: 700;
+}
+
+.wf-node-box {
+  fill: #ffffff;
+  stroke: #cbd5e1;
+  stroke-width: 1.5;
+}
+
+.wf-node-start .wf-node-box {
+  fill: #eff6ff;
+  stroke: #2563eb;
+}
+
+.wf-node-condition .wf-node-box {
+  fill: #fefce8;
+  stroke: #ca8a04;
+}
+
+.wf-node-approval .wf-node-box {
+  fill: #f0f9ff;
+  stroke: #0284c7;
+}
+
+.wf-node-freezecheck .wf-node-box {
+  fill: #fff7ed;
+  stroke: #ea580c;
+}
+
+.wf-node-webhookaction .wf-node-box {
+  fill: #faf5ff;
+  stroke: #9333ea;
+}
+
+.wf-node-end .wf-node-box {
+  fill: #f0fdf4;
+  stroke: #16a34a;
+}
+
+.wf-node-active .wf-node-box {
+  stroke: #16a34a;
+  stroke-width: 3;
+}
+
+.wf-node-title {
+  font-size: 11px;
+  font-weight: 700;
+  fill: #0f172a;
+}
+
+.wf-node-sub {
+  font-size: 9.5px;
+  fill: #475569;
+}
+
+.wf-step-badge {
+  fill: #16a34a;
+}
+
+.wf-step-badge-text {
+  font-size: 10px;
+  font-weight: 700;
+  fill: #ffffff;
+}
+
+.forms-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 1rem;
+}
+
+.btn-sm {
+  padding: 0.3rem 0.65rem;
+  font-size: 0.82rem;
+}
+
+.btn-danger {
+  background: #dc2626;
+  color: #ffffff;
+  border: 1px solid #b91c1c;
+  border-radius: var(--tblr-radius);
+  cursor: pointer;
+}
+
+.btn-danger:hover {
+  background: #b91c1c;
+}

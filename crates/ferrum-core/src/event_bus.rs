@@ -92,6 +92,48 @@ pub enum DomainEvent {
         drift_count: usize,
         occurred_at: DateTime<Utc>,
     },
+    WorkflowStarted {
+        instance_id: Uuid,
+        workflow_slug: String,
+        entity_path: String,
+        target_type: String,
+        target_id: String,
+        occurred_at: DateTime<Utc>,
+    },
+    WorkflowApproved {
+        instance_id: Uuid,
+        approval_id: Uuid,
+        approver_id: Uuid,
+        entity_path: String,
+        occurred_at: DateTime<Utc>,
+    },
+    WorkflowRejected {
+        instance_id: Uuid,
+        approval_id: Uuid,
+        approver_id: Uuid,
+        entity_path: String,
+        occurred_at: DateTime<Utc>,
+    },
+    WorkflowEscalated {
+        instance_id: Uuid,
+        approval_id: Uuid,
+        escalate_to_role: String,
+        entity_path: String,
+        occurred_at: DateTime<Utc>,
+    },
+    FormSubmitted {
+        form_slug: String,
+        ticket_id: Option<Uuid>,
+        workflow_instance_id: Option<Uuid>,
+        entity_path: String,
+        occurred_at: DateTime<Utc>,
+    },
+    ProjectStageAdvanced {
+        project_id: Uuid,
+        stage: String,
+        entity_path: String,
+        occurred_at: DateTime<Utc>,
+    },
 }
 
 impl DomainEvent {
@@ -108,7 +150,13 @@ impl DomainEvent {
             | Self::CmdbRelationAdded { entity_path, .. }
             | Self::CmdbDriftDetected { entity_path, .. }
             | Self::CmdbDriftReconciled { entity_path, .. }
-            | Self::CmdbAgentIngested { entity_path, .. } => entity_path,
+            | Self::CmdbAgentIngested { entity_path, .. }
+            | Self::WorkflowStarted { entity_path, .. }
+            | Self::WorkflowApproved { entity_path, .. }
+            | Self::WorkflowRejected { entity_path, .. }
+            | Self::WorkflowEscalated { entity_path, .. }
+            | Self::FormSubmitted { entity_path, .. }
+            | Self::ProjectStageAdvanced { entity_path, .. } => entity_path,
         }
     }
 
@@ -126,6 +174,12 @@ impl DomainEvent {
             Self::CmdbDriftDetected { .. } => "cmdb.drift_detected",
             Self::CmdbDriftReconciled { .. } => "cmdb.drift_reconciled",
             Self::CmdbAgentIngested { .. } => "cmdb.agent_ingested",
+            Self::WorkflowStarted { .. } => "workflow.started",
+            Self::WorkflowApproved { .. } => "workflow.approved",
+            Self::WorkflowRejected { .. } => "workflow.rejected",
+            Self::WorkflowEscalated { .. } => "workflow.escalated",
+            Self::FormSubmitted { .. } => "form.submitted",
+            Self::ProjectStageAdvanced { .. } => "project.stage_advanced",
         }
     }
 

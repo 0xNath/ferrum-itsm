@@ -15,9 +15,11 @@ use uuid::Uuid;
 pub use postgres::PostgresStore;
 pub use repo::{
     AttachmentRecord, AttachmentRepo, AuditRepo, CiItemRecord, CiRelationRecord, CiTypeRecord,
-    CmdbRepo, DbError, DriftFindingRecord, EntityRepo, EntityScope, FollowupRecord, NewAuditEntry,
-    OidcAssignmentInput, OidcUpsertOutcome, OidcUserUpsert, QuickView, TicketRecord, TicketRepo,
-    TicketSearchFilter, UserRecord, UserRepo, search_tokens,
+    CmdbRepo, DbError, DriftFindingRecord, EntityRepo, EntityScope, FollowupRecord,
+    FormDefinitionRecord, FreezeWindowRecord, NewAuditEntry, OidcAssignmentInput,
+    OidcUpsertOutcome, OidcUserUpsert, ProjectRecord, QuickView, TicketRecord, TicketRepo,
+    TicketSearchFilter, UserRecord, UserRepo, WorkflowApprovalRecord, WorkflowDefinitionRecord,
+    WorkflowInstanceRecord, WorkflowRepo, search_tokens,
 };
 pub use sqlite::SqliteStore;
 
@@ -405,6 +407,187 @@ impl CmdbRepo for Database {
         match self {
             Self::Sqlite(s) => s.update_drift_finding(finding).await,
             Self::Postgres(p) => p.update_drift_finding(finding).await,
+        }
+    }
+}
+
+#[async_trait]
+impl WorkflowRepo for Database {
+    async fn upsert_workflow_definition(
+        &self,
+        def: &WorkflowDefinitionRecord,
+    ) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.upsert_workflow_definition(def).await,
+            Self::Postgres(p) => p.upsert_workflow_definition(def).await,
+        }
+    }
+
+    async fn get_workflow_definition(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<WorkflowDefinitionRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_workflow_definition(id).await,
+            Self::Postgres(p) => p.get_workflow_definition(id).await,
+        }
+    }
+
+    async fn get_workflow_definition_by_slug(
+        &self,
+        slug: &str,
+    ) -> Result<Option<WorkflowDefinitionRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_workflow_definition_by_slug(slug).await,
+            Self::Postgres(p) => p.get_workflow_definition_by_slug(slug).await,
+        }
+    }
+
+    async fn list_workflow_definitions(&self) -> Result<Vec<WorkflowDefinitionRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_workflow_definitions().await,
+            Self::Postgres(p) => p.list_workflow_definitions().await,
+        }
+    }
+
+    async fn create_workflow_instance(&self, inst: &WorkflowInstanceRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.create_workflow_instance(inst).await,
+            Self::Postgres(p) => p.create_workflow_instance(inst).await,
+        }
+    }
+
+    async fn get_workflow_instance(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<WorkflowInstanceRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_workflow_instance(id).await,
+            Self::Postgres(p) => p.get_workflow_instance(id).await,
+        }
+    }
+
+    async fn list_workflow_instances(&self) -> Result<Vec<WorkflowInstanceRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_workflow_instances().await,
+            Self::Postgres(p) => p.list_workflow_instances().await,
+        }
+    }
+
+    async fn update_workflow_instance(&self, inst: &WorkflowInstanceRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.update_workflow_instance(inst).await,
+            Self::Postgres(p) => p.update_workflow_instance(inst).await,
+        }
+    }
+
+    async fn create_workflow_approval(&self, appr: &WorkflowApprovalRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.create_workflow_approval(appr).await,
+            Self::Postgres(p) => p.create_workflow_approval(appr).await,
+        }
+    }
+
+    async fn get_workflow_approval(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<WorkflowApprovalRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_workflow_approval(id).await,
+            Self::Postgres(p) => p.get_workflow_approval(id).await,
+        }
+    }
+
+    async fn list_workflow_approvals(
+        &self,
+        status: Option<&str>,
+    ) -> Result<Vec<WorkflowApprovalRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_workflow_approvals(status).await,
+            Self::Postgres(p) => p.list_workflow_approvals(status).await,
+        }
+    }
+
+    async fn list_approvals_for_instance(
+        &self,
+        instance_id: Uuid,
+    ) -> Result<Vec<WorkflowApprovalRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_approvals_for_instance(instance_id).await,
+            Self::Postgres(p) => p.list_approvals_for_instance(instance_id).await,
+        }
+    }
+
+    async fn update_workflow_approval(&self, appr: &WorkflowApprovalRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.update_workflow_approval(appr).await,
+            Self::Postgres(p) => p.update_workflow_approval(appr).await,
+        }
+    }
+
+    async fn upsert_form_definition(&self, form: &FormDefinitionRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.upsert_form_definition(form).await,
+            Self::Postgres(p) => p.upsert_form_definition(form).await,
+        }
+    }
+
+    async fn get_form_definition_by_slug(
+        &self,
+        slug: &str,
+    ) -> Result<Option<FormDefinitionRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_form_definition_by_slug(slug).await,
+            Self::Postgres(p) => p.get_form_definition_by_slug(slug).await,
+        }
+    }
+
+    async fn list_form_definitions(&self) -> Result<Vec<FormDefinitionRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_form_definitions().await,
+            Self::Postgres(p) => p.list_form_definitions().await,
+        }
+    }
+
+    async fn create_freeze_window(&self, fw: &FreezeWindowRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.create_freeze_window(fw).await,
+            Self::Postgres(p) => p.create_freeze_window(fw).await,
+        }
+    }
+
+    async fn list_freeze_windows(&self) -> Result<Vec<FreezeWindowRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_freeze_windows().await,
+            Self::Postgres(p) => p.list_freeze_windows().await,
+        }
+    }
+
+    async fn create_project(&self, proj: &ProjectRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.create_project(proj).await,
+            Self::Postgres(p) => p.create_project(proj).await,
+        }
+    }
+
+    async fn get_project(&self, id: Uuid) -> Result<Option<ProjectRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_project(id).await,
+            Self::Postgres(p) => p.get_project(id).await,
+        }
+    }
+
+    async fn list_projects(&self) -> Result<Vec<ProjectRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_projects().await,
+            Self::Postgres(p) => p.list_projects().await,
+        }
+    }
+
+    async fn update_project(&self, proj: &ProjectRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.update_project(proj).await,
+            Self::Postgres(p) => p.update_project(proj).await,
         }
     }
 }

@@ -10,8 +10,10 @@ use chrono::{Duration, Utc};
 use ferrum_core::{Entity, EntityPath, Permission, Role};
 use ferrum_db::{
     AttachmentRecord, AttachmentRepo, CiItemRecord, CiRelationRecord, CiTypeRecord, CmdbRepo,
-    Database, DriftFindingRecord, EntityRepo, EntityScope, FollowupRecord, OidcAssignmentInput,
-    OidcUserUpsert, QuickView, TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo,
+    Database, DriftFindingRecord, EntityRepo, EntityScope, FollowupRecord, FormDefinitionRecord,
+    FreezeWindowRecord, OidcAssignmentInput, OidcUserUpsert, ProjectRecord, QuickView,
+    TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo, WorkflowApprovalRecord,
+    WorkflowDefinitionRecord, WorkflowInstanceRecord, WorkflowRepo,
 };
 use uuid::Uuid;
 
@@ -594,4 +596,171 @@ pub async fn cmdb_scenario(db: &Database) {
     let reloaded = db.get_drift_finding(finding.id).await.unwrap().unwrap();
     assert_eq!(reloaded.status, "approved");
     assert_eq!(reloaded.resolved_by, Some(u.id));
+}
+
+pub async fn workflows_scenario(db: &Database) {
+    let sfx = Uuid::new_v4().simple().to_string();
+    let e = entity(db, None, &format!("wf{}", &sfx[..10])).await;
+    let u = user(db, &format!("wfuser_{}", &sfx[..8])).await;
+    let now = Utc::now();
+
+    let def = WorkflowDefinitionRecord {
+        id: Uuid::new_v4(),
+        slug: format!("wf-slug-{}", &sfx[..8]),
+        name: "CAB Approval Workflow".into(),
+        entity_id: e.id,
+        entity_path: e.path.as_str().to_string(),
+        target_kind: "Change".into(),
+        version: 1,
+        nodes_json: "[]".into(),
+        edges_json: "[]".into(),
+        enabled: true,
+        created_at: now,
+        updated_at: now,
+    };
+    db.upsert_workflow_definition(&def).await.unwrap();
+    let got_def = db
+        .get_workflow_definition_by_slug(&def.slug)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got_def.id, def.id);
+    assert!(got_def.enabled);
+    assert!(
+        db.list_workflow_definitions()
+            .await
+            .unwrap()
+            .iter()
+            .any(|d| d.id == def.id)
+    );
+
+    let inst = WorkflowInstanceRecord {
+        id: Uuid::new_v4(),
+        definition_id: def.id,
+        definition_slug: def.slug.clone(),
+        entity_id: e.id,
+        entity_path: e.path.as_str().to_string(),
+        target_type: "Change".into(),
+        target_id: Uuid::new_v4().to_string(),
+        status: "WaitingApproval".into(),
+        current_node_id: "appr_1".into(),
+        context_json: r#"{"change":{"risk_score":80}}"#.into(),
+        trace_json: "{}".into(),
+        requester_id: u.id,
+        created_at: now,
+        updated_at: now,
+    };
+    db.create_workflow_instance(&inst).await.unwrap();
+    let mut loaded_inst = db.get_workflow_instance(inst.id).await.unwrap().unwrap();
+    assert_eq!(loaded_inst.status, "WaitingApproval");
+    loaded_inst.status = "Approved".into();
+    loaded_inst.updated_at = Utc::now();
+    db.update_workflow_instance(&loaded_inst).await.unwrap();
+    assert_eq!(
+        db.get_workflow_instance(inst.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "Approved"
+    );
+
+    let appr = WorkflowApprovalRecord {
+        id: Uuid::new_v4(),
+        instance_id: inst.id,
+        node_id: "appr_1".into(),
+        approver_role: "cab".into(),
+        quorum_required: 2,
+        total_approvers: 3,
+        allow_self_approval: false,
+        status: "Pending".into(),
+        decisions_json: "[]".into(),
+        escalate_to_role: Some("admin".into()),
+        due_at: Some(now + Duration::hours(24)),
+        decided_at: None,
+        created_at: now,
+    };
+    db.create_workflow_approval(&appr).await.unwrap();
+    assert!(
+        db.list_workflow_approvals(Some("Pending"))
+            .await
+            .unwrap()
+            .iter()
+            .any(|a| a.id == appr.id)
+    );
+    let mut updated_appr = db.get_workflow_approval(appr.id).await.unwrap().unwrap();
+    updated_appr.status = "Approved".into();
+    updated_appr.decided_at = Some(Utc::now());
+    db.update_workflow_approval(&updated_appr).await.unwrap();
+    assert_eq!(
+        db.list_approvals_for_instance(inst.id).await.unwrap()[0].status,
+        "Approved"
+    );
+
+    let form = FormDefinitionRecord {
+        id: Uuid::new_v4(),
+        slug: format!("form-{}", &sfx[..8]),
+        name: "Hardware Request".into(),
+        description: "Order a laptop".into(),
+        entity_id: e.id,
+        entity_path: e.path.as_str().to_string(),
+        target_kind: "Form".into(),
+        workflow_definition_id: Some(def.id),
+        questions_json: "[]".into(),
+        enabled: true,
+        created_at: now,
+        updated_at: now,
+    };
+    db.upsert_form_definition(&form).await.unwrap();
+    assert_eq!(
+        db.get_form_definition_by_slug(&form.slug)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        form.id
+    );
+
+    let fw = FreezeWindowRecord {
+        id: Uuid::new_v4(),
+        entity_id: e.id,
+        entity_path: e.path.as_str().to_string(),
+        name: "Year-End Freeze".into(),
+        reason: "Financial close".into(),
+        starts_at: now - Duration::hours(1),
+        ends_at: now + Duration::hours(24),
+        enforcement: "block".into(),
+        created_at: now,
+    };
+    db.create_freeze_window(&fw).await.unwrap();
+    assert!(
+        db.list_freeze_windows()
+            .await
+            .unwrap()
+            .iter()
+            .any(|w| w.id == fw.id)
+    );
+
+    let proj = ProjectRecord {
+        id: Uuid::new_v4(),
+        entity_id: e.id,
+        entity_path: e.path.as_str().to_string(),
+        name: "Zero-Trust Migration".into(),
+        description: "Move to mTLS".into(),
+        stage: "Architecture".into(),
+        budget: 45000.0,
+        owner_id: u.id,
+        linked_workflow_instance_id: Some(inst.id),
+        created_at: now,
+        updated_at: now,
+    };
+    db.create_project(&proj).await.unwrap();
+    let mut loaded_proj = db.get_project(proj.id).await.unwrap().unwrap();
+    loaded_proj.stage = "Security".into();
+    loaded_proj.updated_at = Utc::now();
+    db.update_project(&loaded_proj).await.unwrap();
+    assert_eq!(
+        db.get_project(proj.id).await.unwrap().unwrap().stage,
+        "Security"
+    );
 }

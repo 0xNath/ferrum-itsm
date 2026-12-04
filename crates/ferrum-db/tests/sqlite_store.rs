@@ -27,3 +27,9 @@ async fn sqlite_cmdb_roundtrip() {
     let db = Database::connect("sqlite::memory:", 1).await.unwrap();
     common::cmdb_scenario(&db).await;
 }
+
+#[tokio::test]
+async fn sqlite_workflows_roundtrip() {
+    let db = Database::connect("sqlite::memory:", 1).await.unwrap();
+    common::workflows_scenario(&db).await;
+}

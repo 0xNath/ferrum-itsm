@@ -3,6 +3,29 @@
 All notable changes to Ferrum ITSM will be documented in this file.
 Versioning follows Semantic Versioning (`0.x.y` during initial development; `1.0.0` reserved for production GA).
 
+## [0.4.0] - 2026-12-04
+
+Implements the Dynamic Self-Service Forms, Pure-Rust Algorithmic DAG Approval Engine, Change Freeze/Risk Governance, and Project Stage-Gates milestone from [docs/ROADMAP.md](docs/ROADMAP.md).
+
+### Added
+- **Algorithmic DAG Workflow Crate (`crates/ferrum-workflows/`)**:
+  - Typed `WorkflowDefinition` DAG model (`Start`, `Condition`, `Approval`, `ParallelSplit`, `ParallelJoin`, `FreezeCheck`, `WebhookAction` enforcing `require_hitl: true`, `End`), Kahn's topological cycle detector, reachability check, and 4 built-in validated templates (`it_purchase_tiered`, `production_change_cab`, `project_stage_gate`, `privileged_access_form`).
+  - Zero-`eval` deterministic lexer & recursive-descent AST expression evaluator (`==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, `in`, `contains`, dotted paths) with resolved-variable trace capture.
+  - Deterministic dry-run simulator (`simulate_dag`) and live `WorkflowService` state machine enforcing `AuthorizedContext` (`workflow:read`, `workflow:manage`, `change:approve`, `project:manage`), entity materialized-path isolation, anti-self-approval, N-of-M quorum, SLA timeout escalation, SHA-256 audit log entries (`workflow.started`, `workflow.approved`, `workflow.rejected`, `workflow.escalated`), and RBAC-filtered `EventBus` domain events.
+  - Entity-scoped `FreezeWindow` (`warn` | `block`) + deterministic `ChangeRiskScorer` (`0–100` combining freeze overlap, `ferrum-cmdb` blast-radius `impact_score`, rollback plan presence, and target criticality).
+  - Typed Dynamic Self-Service `FormDefinition` (`Text`, `Number`, `Select`, `Boolean`, `CiReference`) validating submissions, mapping answers into `form.*`, creating linked Tickets/Changes, and launching attached workflows.
+  - `Project` stage-gate model (`Proposal → Architecture → Security → Build → GoLive → Closed`) linked to DAG approval gates.
+- **Database Migrations (`0006_workflows.sql` for SQLite & PostgreSQL 16)**:
+  - `workflow_definitions`, `workflow_instances`, `workflow_approvals`, `form_definitions`, `freeze_windows`, and `projects` tables with `WorkflowRepo` implemented and integration-tested on both `SqliteStore` and `PostgresStore`.
+- **REST API, Strict-CSP SSR UI & Interactive SVG Designer (`crates/ferrum-server/`)**:
+  - Gated cleanly behind `[modules] workflows = true`.
+  - REST endpoints: `GET/POST /api/v1/workflows`, `POST /api/v1/workflows/{id}/simulate`, `POST /api/v1/workflows/{id}/start`, `POST /api/v1/approvals/{id}/decide`, `GET/POST /api/v1/forms`, `POST /api/v1/forms/{slug}/submit`, `GET/POST /api/v1/projects`, and `GET/POST /api/v1/freeze-windows`.
+  - Strict-CSP SSR pages: `/workflows` (interactive SVG DAG canvas rendered via `document.createElementNS` in `static/js/workflow-designer.js` with dry-run simulation path highlighting & `#1`, `#2` badges + Pending Approvals inbox), `/forms` (linked from `/portal`), and `/projects` (Project Stage-Gates & Freeze Windows).
+  - Live Playwright screenshots (`docs/img/workflow-designer.png` and `docs/img/forms-portal.png`) and enriched `--seed-demo` dataset.
+
+### Changed
+- Configuration: enabled `[modules] workflows = true` in `deploy/config.example.toml` (existing configs default `workflows = false` until opted in).
+
 ## [0.3.0] - 2026-12-04
 
 Implements the Unified CMDB, Business-Service Impact Graph, Drift/Shadow IT Detection, and Live Agent Ingestion milestone from [docs/ROADMAP.md](docs/ROADMAP.md).

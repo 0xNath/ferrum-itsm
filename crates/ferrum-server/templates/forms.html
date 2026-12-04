@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Self-Service Dynamic Forms - Ferrum ITSM{% endblock %}
+{% block content %}
+<div class="card">
+  <h1 class="card-title">Self-Service Dynamic Form Catalog</h1>
+  <p class="muted">Submit a structured request below. Typed answers are validated server-side, mapped into <code>form.*</code>, create a linked Ticket/Change, and automatically launch the attached DAG approval workflow.</p>
+  {% if !message.is_empty() %}
+  <div class="alert alert-info">{{ message }}</div>
+  {% endif %}
+</div>
+
+{% if forms.is_empty() %}
+<div class="card">
+  <p class="muted">No self-service forms are published in your entity scope.</p>
+</div>
+{% else %}
+<div class="forms-grid">
+  {% for form in forms %}
+  <div class="card form-catalog-card">
+    <div class="ticket-card-meta">
+      <span class="badge badge-medium">{{ form.target_kind }}</span>
+      <span class="mono muted">{{ form.entity_path }}</span>
+    </div>
+    <h2 class="card-title">{{ form.name }}</h2>
+    <p class="muted">{{ form.description }}</p>
+
+    <form method="post" action="/forms/{{ form.slug }}/submit">
+      {% for q in form.questions %}
+      <div class="form-group">
+        <label class="form-label" for="{{ form.slug }}_{{ q.key }}">
+          {{ q.label }}{% if q.required %} *{% endif %}
+        </label>
+        {% if q.kind == "select" %}
+        <select class="form-control" id="{{ form.slug }}_{{ q.key }}" name="{{ q.key }}" {% if q.required %}required{% endif %}>
+          {% for opt in q.options %}
+          <option value="{{ opt }}">{{ opt }}</option>
+          {% endfor %}
+        </select>
+        {% else if q.kind == "boolean" %}
+        <select class="form-control" id="{{ form.slug }}_{{ q.key }}" name="{{ q.key }}">
+          <option value="true">Yes</option>
+          <option value="false">No</option>
+        </select>
+        {% else if q.kind == "number" %}
+        <input class="form-control" id="{{ form.slug }}_{{ q.key }}" name="{{ q.key }}" type="number" step="any" placeholder="{{ q.placeholder }}" {% if q.required %}required{% endif %}>
+        {% else %}
+        <input class="form-control" id="{{ form.slug }}_{{ q.key }}" name="{{ q.key }}" type="text" placeholder="{{ q.placeholder }}" {% if q.required %}required{% endif %}>
+        {% endif %}
+      </div>
+      {% endfor %}
+      <button class="btn btn-primary" type="submit">Submit &amp; Launch Workflow</button>
+    </form>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

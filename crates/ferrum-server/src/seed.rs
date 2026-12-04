@@ -2,12 +2,16 @@
 
 use std::collections::BTreeSet;
 
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use ferrum_cmdb::{AgentTelemetryPayload, CiStatus, CreateCiInput, Criticality, RelationKind};
 use ferrum_core::auth::hash_password;
 use ferrum_core::{AuthorizedContext, Entity, EntityPath, Permission, Role};
 use ferrum_db::{EntityRepo, UserRecord, UserRepo};
 use ferrum_tickets::{CreateTicketInput, Impact, TicketKind, Urgency};
+use ferrum_workflows::{
+    CreateFormInput, CreateFreezeWindowInput, CreateProjectInput, FormQuestion, FreezeEnforcement,
+    ProjectStage, QuestionKind, TargetKind,
+};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -70,14 +74,20 @@ pub async fn seed_demo(state: &AppState) -> Result<(), Box<dyn std::error::Error
             Permission::TicketWrite,
             Permission::TicketAssign,
             Permission::TicketReadPrivate,
+            Permission::ChangeApprove,
             Permission::CmdbRead,
             Permission::CmdbWrite,
+            Permission::WorkflowRead,
         ]),
     };
     let req_role = Role {
         id: Uuid::new_v4(),
         name: "requester".into(),
-        permissions: BTreeSet::from([Permission::TicketRead, Permission::TicketWrite]),
+        permissions: BTreeSet::from([
+            Permission::TicketRead,
+            Permission::TicketWrite,
+            Permission::WorkflowRead,
+        ]),
     };
 
     for r in [&admin_role, &tech_role, &req_role] {
@@ -373,6 +383,178 @@ pub async fn seed_demo(state: &AppState) -> Result<(), Box<dyn std::error::Error
         .cmdb
         .ingest_agent_telemetry("/root/corp/fr/", &shadow_payload, &[])
         .await?;
+
+    // Seed v0.4.0 Workflows: 4 validated templates, 2 dynamic forms, 1 active freeze window,
+    // 1 demo Project in Architecture stage-gate, and 1 pending approval instance.
+    let templates = state
+        .workflows
+        .seed_builtin_templates(root.id, root.path.clone())
+        .await?;
+    let purchase_wf = templates
+        .iter()
+        .find(|t| t.slug == "it_purchase_tiered")
+        .map(|t| t.id);
+    let change_wf = templates
+        .iter()
+        .find(|t| t.slug == "production_change_cab")
+        .map(|t| t.id);
+
+    state
+        .workflows
+        .create_form(
+            &admin_ctx,
+            CreateFormInput {
+                slug: "hardware-request".into(),
+                name: "Workstation & Hardware Request".into(),
+                description: "Request laptops, monitors, or accessories. Orders > 1,000 EUR automatically route to CFO Quorum (2/2).".into(),
+                entity_id: fr.id,
+                target_kind: TargetKind::Form,
+                workflow_definition_id: purchase_wf,
+                questions: vec![
+                    FormQuestion {
+                        key: "item".into(),
+                        label: "Equipment Model".into(),
+                        kind: QuestionKind::Select,
+                        required: true,
+                        options: vec![
+                            "ThinkPad X1 Carbon Gen 12".into(),
+                            "MacBook Pro 16 M4".into(),
+                            "Dell UltraSharp 32 4K".into(),
+                        ],
+                        placeholder: None,
+                    },
+                    FormQuestion {
+                        key: "amount".into(),
+                        label: "Estimated Cost (EUR)".into(),
+                        kind: QuestionKind::Number,
+                        required: true,
+                        options: vec![],
+                        placeholder: Some("2400".into()),
+                    },
+                    FormQuestion {
+                        key: "justification".into(),
+                        label: "Business Justification".into(),
+                        kind: QuestionKind::Text,
+                        required: true,
+                        options: vec![],
+                        placeholder: Some("New engineer onboarding".into()),
+                    },
+                    FormQuestion {
+                        key: "urgent".into(),
+                        label: "Expedited Shipping Required".into(),
+                        kind: QuestionKind::Boolean,
+                        required: false,
+                        options: vec![],
+                        placeholder: None,
+                    },
+                ],
+            },
+        )
+        .await?;
+
+    state
+        .workflows
+        .create_form(
+            &admin_ctx,
+            CreateFormInput {
+                slug: "prod-change-request".into(),
+                name: "Production Change Request (CAB)".into(),
+                description: "Submit a production infrastructure change with CMDB CI reference, rollback verification, and automatic freeze-window guard.".into(),
+                entity_id: fr.id,
+                target_kind: TargetKind::Change,
+                workflow_definition_id: change_wf,
+                questions: vec![
+                    FormQuestion {
+                        key: "title".into(),
+                        label: "Change Summary".into(),
+                        kind: QuestionKind::Text,
+                        required: true,
+                        options: vec![],
+                        placeholder: Some("Upgrade PostgreSQL 16 minor release".into()),
+                    },
+                    FormQuestion {
+                        key: "ci_ref".into(),
+                        label: "Target CMDB CI".into(),
+                        kind: QuestionKind::CiReference,
+                        required: true,
+                        options: vec![],
+                        placeholder: Some("prd-db-01.fr.corp.local".into()),
+                    },
+                    FormQuestion {
+                        key: "risk_score".into(),
+                        label: "Estimated Risk Score (0-100)".into(),
+                        kind: QuestionKind::Number,
+                        required: true,
+                        options: vec![],
+                        placeholder: Some("75".into()),
+                    },
+                    FormQuestion {
+                        key: "has_rollback".into(),
+                        label: "Tested Rollback Plan Ready".into(),
+                        kind: QuestionKind::Boolean,
+                        required: true,
+                        options: vec![],
+                        placeholder: None,
+                    },
+                ],
+            },
+        )
+        .await?;
+
+    state
+        .workflows
+        .create_freeze_window(
+            &admin_ctx,
+            CreateFreezeWindowInput {
+                entity_id: fr.id,
+                name: "Q4 Financial Close Production Freeze".into(),
+                reason: "Strict change freeze protecting ERP Billing & payment rails during quarterly close.".into(),
+                starts_at: now - Duration::hours(2),
+                ends_at: now + Duration::hours(72),
+                enforcement: FreezeEnforcement::Block,
+            },
+        )
+        .await?;
+
+    state
+        .workflows
+        .create_project(
+            &admin_ctx,
+            CreateProjectInput {
+                entity_id: fr.id,
+                name: "Zero-Trust mTLS Core Upgrade".into(),
+                description: "Roll out SPIFFE/SPIRE mutual TLS across Paris production clusters."
+                    .into(),
+                stage: ProjectStage::Architecture,
+                budget: 48000.0,
+            },
+        )
+        .await?;
+
+    // Start 1 pending approval instance as req-fr so admin/tech-fr can review & decide in /workflows.
+    if let Some(cab_id) = change_wf {
+        let req_assignments = state.db.list_role_assignments(req_fr.id).await?;
+        let req_ctx = AuthorizedContext::new(
+            req_fr.id,
+            &req_fr.username,
+            &req_fr.display_name,
+            req_assignments,
+        );
+        state
+            .workflows
+            .start_instance(
+                &req_ctx,
+                cab_id,
+                fr.id,
+                "Change",
+                t1.id.to_string(),
+                json!({
+                    "change": { "risk_score": 82, "in_freeze": true },
+                    "cmdb": { "impact_score": 94 }
+                }),
+            )
+            .await?;
+    }
 
     Ok(())
 }

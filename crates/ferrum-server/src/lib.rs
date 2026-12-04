@@ -8,6 +8,7 @@ pub mod oidc;
 pub mod routes;
 pub mod seed;
 pub mod state;
+pub mod workflows;
 pub mod ws;
 
 use axum::Router;
@@ -22,6 +23,10 @@ pub fn build_router(state: AppState) -> Router {
         // Static assets (embedded, zero CDN)
         .route("/static/css/app.css", get(routes::static_css))
         .route("/static/js/app.js", get(routes::static_js))
+        .route(
+            "/static/js/workflow-designer.js",
+            get(workflows::static_workflow_designer_js),
+        )
         // Operational
         .route("/healthz", get(routes::healthz))
         .route("/readyz", get(routes::readyz))
@@ -71,6 +76,23 @@ pub fn build_router(state: AppState) -> Router {
             post(cmdb::cmdb_drift_reconcile_form),
         )
         .route("/admin/audit", get(routes::audit_page))
+        // Workflows, Dynamic Forms & Projects SSR UI
+        .route("/workflows", get(workflows::workflows_page))
+        .route(
+            "/approvals/{id}/decide",
+            post(workflows::decide_approval_form),
+        )
+        .route("/forms", get(workflows::forms_page))
+        .route("/forms/{slug}/submit", post(workflows::submit_form_ui))
+        .route(
+            "/projects",
+            get(workflows::projects_page).post(workflows::create_project_ui),
+        )
+        .route(
+            "/projects/{id}/advance",
+            post(workflows::advance_project_ui),
+        )
+        .route("/freeze-windows", post(workflows::create_freeze_ui))
         // REST JSON API
         .route("/api/v1/auth/login", post(routes::api_login))
         .route("/api/v1/mail/ingest", post(mail::api_mail_ingest))
@@ -106,6 +128,39 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/entities", get(routes::api_list_entities))
         .route("/api/v1/audit/verify", get(routes::api_verify_audit))
+        // Workflows, Forms, Projects & Freeze Windows REST JSON API
+        .route(
+            "/api/v1/workflows",
+            get(workflows::api_list_workflows).post(workflows::api_create_workflow),
+        )
+        .route(
+            "/api/v1/workflows/{id}/simulate",
+            post(workflows::api_simulate_workflow),
+        )
+        .route(
+            "/api/v1/workflows/{id}/start",
+            post(workflows::api_start_workflow),
+        )
+        .route(
+            "/api/v1/approvals/{id}/decide",
+            post(workflows::api_decide_approval),
+        )
+        .route(
+            "/api/v1/forms",
+            get(workflows::api_list_forms).post(workflows::api_create_form),
+        )
+        .route(
+            "/api/v1/forms/{slug}/submit",
+            post(workflows::api_submit_form),
+        )
+        .route(
+            "/api/v1/projects",
+            get(workflows::api_list_projects).post(workflows::api_create_project),
+        )
+        .route(
+            "/api/v1/freeze-windows",
+            get(workflows::api_list_freeze_windows).post(workflows::api_create_freeze_window),
+        )
         // Live WebSocket
         .route("/ws", get(ws::ws_handler))
         .layer(axum_mw::from_fn_with_state(

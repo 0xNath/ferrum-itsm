@@ -66,6 +66,17 @@ pub fn event_visible_to(ctx: &AuthorizedContext, event: &DomainEvent) -> bool {
         | DomainEvent::CmdbDriftDetected { .. }
         | DomainEvent::CmdbDriftReconciled { .. }
         | DomainEvent::CmdbAgentIngested { .. } => ctx.can(Permission::CmdbRead, &path),
+        DomainEvent::WorkflowStarted { .. }
+        | DomainEvent::WorkflowApproved { .. }
+        | DomainEvent::WorkflowRejected { .. }
+        | DomainEvent::WorkflowEscalated { .. }
+        | DomainEvent::FormSubmitted { .. }
+        | DomainEvent::ProjectStageAdvanced { .. } => {
+            ctx.can(Permission::WorkflowRead, &path)
+                || ctx.can(Permission::WorkflowManage, &path)
+                || ctx.can(Permission::ChangeApprove, &path)
+                || ctx.can(Permission::ProjectManage, &path)
+        }
     }
 }
 
