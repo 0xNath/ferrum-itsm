@@ -14,9 +14,10 @@ use uuid::Uuid;
 
 pub use postgres::PostgresStore;
 pub use repo::{
-    AttachmentRecord, AttachmentRepo, AuditRepo, CiItemRecord, CiRelationRecord, CiTypeRecord,
-    CmdbRepo, DbError, DriftFindingRecord, EntityRepo, EntityScope, FollowupRecord,
-    FormDefinitionRecord, FreezeWindowRecord, NewAuditEntry, OidcAssignmentInput,
+    AiEntityPolicyRecord, AiRepo, AiUsageRecord, AttachmentRecord, AttachmentRepo, AuditRepo,
+    CiItemRecord, CiRelationRecord, CiTypeRecord, CmdbRepo, DbError, DriftFindingRecord,
+    EntityRepo, EntityScope, FollowupRecord, FormDefinitionRecord, FreezeWindowRecord,
+    KbArticleRecord, KbRepo, KbRevisionRecord, KbSearchFilter, NewAuditEntry, OidcAssignmentInput,
     OidcUpsertOutcome, OidcUserUpsert, ProjectRecord, QuickView, TicketRecord, TicketRepo,
     TicketSearchFilter, UserRecord, UserRepo, WorkflowApprovalRecord, WorkflowDefinitionRecord,
     WorkflowInstanceRecord, WorkflowRepo, search_tokens,
@@ -588,6 +589,112 @@ impl WorkflowRepo for Database {
         match self {
             Self::Sqlite(s) => s.update_project(proj).await,
             Self::Postgres(p) => p.update_project(proj).await,
+        }
+    }
+}
+
+#[async_trait]
+impl KbRepo for Database {
+    async fn create_kb_article(&self, article: &KbArticleRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.create_kb_article(article).await,
+            Self::Postgres(p) => p.create_kb_article(article).await,
+        }
+    }
+
+    async fn update_kb_article(&self, article: &KbArticleRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.update_kb_article(article).await,
+            Self::Postgres(p) => p.update_kb_article(article).await,
+        }
+    }
+
+    async fn get_kb_article(&self, id: Uuid) -> Result<Option<KbArticleRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_kb_article(id).await,
+            Self::Postgres(p) => p.get_kb_article(id).await,
+        }
+    }
+
+    async fn get_kb_article_by_slug(&self, slug: &str) -> Result<Option<KbArticleRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_kb_article_by_slug(slug).await,
+            Self::Postgres(p) => p.get_kb_article_by_slug(slug).await,
+        }
+    }
+
+    async fn list_kb_articles(&self) -> Result<Vec<KbArticleRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_kb_articles().await,
+            Self::Postgres(p) => p.list_kb_articles().await,
+        }
+    }
+
+    async fn search_kb_articles(
+        &self,
+        filter: &KbSearchFilter,
+    ) -> Result<Vec<KbArticleRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.search_kb_articles(filter).await,
+            Self::Postgres(p) => p.search_kb_articles(filter).await,
+        }
+    }
+
+    async fn create_kb_revision(&self, rev: &KbRevisionRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.create_kb_revision(rev).await,
+            Self::Postgres(p) => p.create_kb_revision(rev).await,
+        }
+    }
+
+    async fn list_kb_revisions(&self, article_id: Uuid) -> Result<Vec<KbRevisionRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_kb_revisions(article_id).await,
+            Self::Postgres(p) => p.list_kb_revisions(article_id).await,
+        }
+    }
+}
+
+#[async_trait]
+impl AiRepo for Database {
+    async fn upsert_ai_policy(&self, policy: &AiEntityPolicyRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.upsert_ai_policy(policy).await,
+            Self::Postgres(p) => p.upsert_ai_policy(policy).await,
+        }
+    }
+
+    async fn get_ai_policy(
+        &self,
+        entity_path: &str,
+    ) -> Result<Option<AiEntityPolicyRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_ai_policy(entity_path).await,
+            Self::Postgres(p) => p.get_ai_policy(entity_path).await,
+        }
+    }
+
+    async fn list_ai_policies(&self) -> Result<Vec<AiEntityPolicyRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_ai_policies().await,
+            Self::Postgres(p) => p.list_ai_policies().await,
+        }
+    }
+
+    async fn record_ai_usage(&self, usage: &AiUsageRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.record_ai_usage(usage).await,
+            Self::Postgres(p) => p.record_ai_usage(usage).await,
+        }
+    }
+
+    async fn list_ai_usage(
+        &self,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<Vec<AiUsageRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_ai_usage(since).await,
+            Self::Postgres(p) => p.list_ai_usage(since).await,
         }
     }
 }

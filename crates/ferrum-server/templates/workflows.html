@@ -41,6 +41,17 @@
     </div>
   </div>
 
+  <div class="wf-ai-bar">
+    <div class="form-group">
+      <label class="form-label" for="wf-ai-prompt">Generate with Sovereign AI (Validated DAG Designer)</label>
+      <div class="inline-actions">
+        <input class="form-control" id="wf-ai-prompt" type="text" placeholder="Describe a workflow (e.g. Production change freeze with CAB 2/3 approval)...">
+        <button class="btn btn-primary" id="wf-ai-generate-btn" type="button">Generate with AI</button>
+      </div>
+      <div class="muted" id="wf-ai-status">Generated workflows pass Kahn cycle detection &amp; zero-eval AST validation before loading onto the canvas.</div>
+    </div>
+  </div>
+
   <div class="wf-sim-controls">
     <div class="form-group">
       <label class="form-label" for="wf-ctx-json">Simulation Context (JSON)</label>

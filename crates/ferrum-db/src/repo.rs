@@ -520,6 +520,106 @@ pub trait WorkflowRepo: Send + Sync {
     async fn update_project(&self, proj: &ProjectRecord) -> Result<(), DbError>;
 }
 
+// --- Knowledge Base & Sovereign AI Records + Repositories ---
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KbArticleRecord {
+    pub id: Uuid,
+    pub entity_id: Uuid,
+    pub entity_path: String,
+    pub slug: String,
+    pub title: String,
+    pub body_md: String,
+    pub tags_json: String,
+    pub visibility: String,
+    pub version: i32,
+    pub embedding_json: String,
+    pub author_id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KbRevisionRecord {
+    pub id: Uuid,
+    pub article_id: Uuid,
+    pub version: i32,
+    pub title: String,
+    pub body_md: String,
+    pub tags_json: String,
+    pub visibility: String,
+    pub author_id: Uuid,
+    pub created_at: DateTime<Utc>,
+}
+
+/// ACL-first search filter for Knowledge Base articles.
+/// `scopes` is mandatory: an empty list matches nothing (deny by default).
+/// `internal_scopes` lists entity scopes where the caller holds `kb:read_internal`.
+#[derive(Debug, Clone, Default)]
+pub struct KbSearchFilter {
+    pub q: Option<String>,
+    pub public_scopes: Vec<EntityScope>,
+    pub internal_scopes: Vec<EntityScope>,
+    pub limit: Option<i64>,
+}
+
+#[async_trait]
+pub trait KbRepo: Send + Sync {
+    async fn create_kb_article(&self, article: &KbArticleRecord) -> Result<(), DbError>;
+    async fn update_kb_article(&self, article: &KbArticleRecord) -> Result<(), DbError>;
+    async fn get_kb_article(&self, id: Uuid) -> Result<Option<KbArticleRecord>, DbError>;
+    async fn get_kb_article_by_slug(&self, slug: &str) -> Result<Option<KbArticleRecord>, DbError>;
+    async fn list_kb_articles(&self) -> Result<Vec<KbArticleRecord>, DbError>;
+    async fn search_kb_articles(
+        &self,
+        filter: &KbSearchFilter,
+    ) -> Result<Vec<KbArticleRecord>, DbError>;
+    async fn create_kb_revision(&self, rev: &KbRevisionRecord) -> Result<(), DbError>;
+    async fn list_kb_revisions(&self, article_id: Uuid) -> Result<Vec<KbRevisionRecord>, DbError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiEntityPolicyRecord {
+    pub entity_path: String,
+    pub sovereign_only: bool,
+    pub monthly_budget_usd: f64,
+    pub monthly_token_limit: i64,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiUsageRecord {
+    pub id: Uuid,
+    pub entity_path: String,
+    pub user_id: Uuid,
+    pub action: String,
+    pub provider: String,
+    pub model: String,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub estimated_cost_usd: f64,
+    pub cache_hit: bool,
+    pub sovereign_local: bool,
+    pub redacted_secrets: i32,
+    pub latency_ms: i64,
+    pub created_at: DateTime<Utc>,
+}
+
+#[async_trait]
+pub trait AiRepo: Send + Sync {
+    async fn upsert_ai_policy(&self, policy: &AiEntityPolicyRecord) -> Result<(), DbError>;
+    async fn get_ai_policy(
+        &self,
+        entity_path: &str,
+    ) -> Result<Option<AiEntityPolicyRecord>, DbError>;
+    async fn list_ai_policies(&self) -> Result<Vec<AiEntityPolicyRecord>, DbError>;
+    async fn record_ai_usage(&self, usage: &AiUsageRecord) -> Result<(), DbError>;
+    async fn list_ai_usage(
+        &self,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<Vec<AiUsageRecord>, DbError>;
+}
+
 pub fn parse_permissions_json(json: &str) -> Result<BTreeSet<Permission>, DbError> {
     let raw: Vec<String> =
         serde_json::from_str(json).map_err(|e| DbError::Integrity(e.to_string()))?;

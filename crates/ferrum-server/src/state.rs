@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use axum::http::HeaderMap;
 use chrono::Duration;
+use ferrum_ai::AiService;
 use ferrum_blobs::{
     BlobStore, LocalFsBlobStore, S3BlobStore, S3Config, SecretGuard, SecretGuardPolicy,
 };
@@ -16,6 +17,7 @@ use ferrum_core::{
     AppConfig, AuthorizedContext, InMemoryBus, ModuleRegistry, OidcConfig, Permission,
 };
 use ferrum_db::{Database, UserRepo};
+use ferrum_kb::KbService;
 use ferrum_mail::{
     MailSender, OutboundEmail, SmtpConfig, SmtpSender, format_followup_message_id,
     format_ticket_message_id, format_ticket_subject,
@@ -37,6 +39,8 @@ pub struct AppState {
     pub tickets: TicketService<Database, InMemoryBus>,
     pub cmdb: CmdbService<Database, InMemoryBus>,
     pub workflows: WorkflowService<Database, InMemoryBus>,
+    pub kb: KbService<Database>,
+    pub ai: AiService<Database>,
     pub modules: Arc<ModuleRegistry>,
     pub blobs: Arc<dyn BlobStore>,
     pub mail_sender: Option<Arc<dyn MailSender>>,
@@ -77,6 +81,8 @@ impl AppState {
         let tickets = TicketService::new(db.clone(), bus.clone(), SlaPolicy::default());
         let cmdb = CmdbService::new(db.clone(), bus.clone());
         let workflows = WorkflowService::new(db.clone(), bus.clone());
+        let kb = KbService::new(db.clone());
+        let ai = AiService::from_config(db.clone(), config.ai.clone());
         let modules = Arc::new(config.modules.to_registry());
         let oidc: Option<Arc<dyn OidcClient>> = match &config.auth.oidc {
             Some(cfg) if cfg.enabled => Some(Arc::new(HttpOidcClient::new(cfg.clone()))),
@@ -147,6 +153,8 @@ impl AppState {
             tickets,
             cmdb,
             workflows,
+            kb,
+            ai,
             modules,
             blobs,
             mail_sender,

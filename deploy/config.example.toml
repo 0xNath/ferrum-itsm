@@ -48,8 +48,8 @@ tickets = true
 webhooks = true
 cmdb = true
 workflows = true
-knowledge_base = false
-sovereign_ai = false
+knowledge_base = true
+sovereign_ai = true
 
 [security]
 # Override in production with FERRUM_SESSION_SECRET (>= 32 random chars)
@@ -123,6 +123,22 @@ ignored_fields = []
 # base_url = "https://abc12345.live.dynatrace.com"
 # api_token = "dt0c01.change-me"
 # default_entity_path = "/root/corp/fr/"
+
+[ai]
+# "local_deterministic" (zero-network offline default), "ollama", or "openai_compat"
+provider = "local_deterministic"
+# local_endpoint = "http://127.0.0.1:11434"
+local_model = "llama3.2:3b"
+# Optional external cloud fallback (HTTPS strictly enforced for non-loopback hosts;
+# NEVER called for entities with sovereign_only = true!)
+# cloud_endpoint = "https://api.openai.com"
+# cloud_model = "gpt-4o-mini"
+# cloud_api_key = "" # Override via FERRUM_AI_CLOUD_API_KEY
+default_sovereign_only = true
+cache_max_entries = 512
+cache_ttl_secs = 300
+default_monthly_budget_usd = 50.0
+default_monthly_token_limit = 1000000
 
 # [[webhooks]]
 # name = "chatops"

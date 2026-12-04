@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% block title %}AI FinOps &amp; Sovereign Governance - Ferrum ITSM{% endblock %}
+{% block content %}
+<div class="kpi-row">
+  <div class="kpi">
+    <div class="kpi-label">Monthly Spend vs Cap</div>
+    <div class="kpi-value">{{ total_cost_str }} / {{ total_budget_str }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Local Sovereign Ratio</div>
+    <div class="kpi-value">{{ sovereign_ratio_str }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">ACL Cache Hit Rate</div>
+    <div class="kpi-value">{{ cache_hit_str }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Redacted Secrets (SecretGuard)</div>
+    <div class="kpi-value">{{ redacted_secrets_total }}</div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="wf-header">
+    <div>
+      <h1 class="card-title">Per-Entity Sovereign Lock &amp; Monthly Budget Governance</h1>
+      <p class="muted">Entities with <strong>Sovereign Lock</strong> enabled strictly fail closed if the local LLM is unreachable — zero external cloud egress. Warnings trigger at 80% and hard caps enforce at 100%.</p>
+    </div>
+    <div class="inline-actions">
+      <a class="btn btn-primary" href="/api/v1/ai/finops.csv">Export OWASP-Safe CSV</a>
+      <a class="btn btn-secondary" href="/api/v1/ai/finops">View JSON</a>
+    </div>
+  </div>
+
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Entity Path</th>
+        <th>Sovereign Policy</th>
+        <th>Spend / Cap</th>
+        <th>Tokens / Limit</th>
+        <th>Requests</th>
+        <th>Budget Utilization</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% if entities.is_empty() %}
+      <tr>
+        <td colspan="7" class="muted">No entity AI policies or usage recorded yet.</td>
+      </tr>
+      {% else %}
+      {% for e in entities %}
+      <tr>
+        <td class="mono">{{ e.entity_path }}</td>
+        <td>
+          {% if e.sovereign_only %}
+          <span class="badge badge-sovereign">Sovereign Lock (Local Only)</span>
+          {% else %}
+          <span class="badge badge-medium">Hybrid (SecretGuard Egress)</span>
+          {% endif %}
+        </td>
+        <td class="mono">{{ e.month_cost_str }} / {{ e.budget_cap_str }}</td>
+        <td class="mono">{{ e.month_tokens }} / {{ e.token_limit }}</td>
+        <td class="mono">{{ e.request_count }}</td>
+        <td>
+          <div class="budget-bar-track" aria-label="Budget utilization {{ e.budget_pct }} percent">
+            <div class="budget-bar-fill {{ e.bar_class }}"></div>
+          </div>
+          <span class="mono muted">{{ e.budget_pct }}%</span>
+        </td>
+        <td><span class="badge {{ e.status_class }}">{{ e.status_label }}</span></td>
+      </tr>
+      {% endfor %}
+      {% endif %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2 class="card-title">Recent AI Invocation Ledger ({{ total_requests }} requests · {{ total_tokens }} tokens)</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Timestamp (UTC)</th>
+        <th>Entity</th>
+        <th>Action</th>
+        <th>Provider / Model</th>
+        <th>Tokens</th>
+        <th>Cost</th>
+        <th>Governance Badges</th>
+        <th>Latency</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% if recent_usage.is_empty() %}
+      <tr>
+        <td colspan="8" class="muted">No AI invocations recorded in the current billing month.</td>
+      </tr>
+      {% else %}
+      {% for u in recent_usage %}
+      <tr>
+        <td class="mono muted">{{ u.created_at }}</td>
+        <td class="mono">{{ u.entity_path }}</td>
+        <td><span class="badge">{{ u.action }}</span></td>
+        <td class="mono">{{ u.provider }} / {{ u.model }}</td>
+        <td class="mono">{{ u.tokens }}</td>
+        <td class="mono">{{ u.cost_str }}</td>
+        <td>
+          {% if u.sovereign_local %}
+          <span class="badge badge-sovereign">Local</span>
+          {% else %}
+          <span class="badge badge-medium">Cloud</span>
+          {% endif %}
+          {% if u.cache_hit %}
+          <span class="badge sla-ontrack">Cache Hit</span>
+          {% endif %}
+          {% if u.redacted_secrets > 0 %}
+          <span class="badge sla-atrisk">Redacted: {{ u.redacted_secrets }}</span>
+          {% endif %}
+        </td>
+        <td class="mono">{{ u.latency_ms }} ms</td>
+      </tr>
+      {% endfor %}
+      {% endif %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

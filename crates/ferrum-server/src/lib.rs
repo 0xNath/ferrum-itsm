@@ -2,6 +2,7 @@
 
 pub mod attachments;
 pub mod cmdb;
+pub mod kb_ai;
 pub mod mail;
 pub mod middleware;
 pub mod oidc;
@@ -76,6 +77,10 @@ pub fn build_router(state: AppState) -> Router {
             post(cmdb::cmdb_drift_reconcile_form),
         )
         .route("/admin/audit", get(routes::audit_page))
+        .route("/admin/finops", get(kb_ai::finops_page))
+        // Knowledge Base SSR UI
+        .route("/kb", get(kb_ai::kb_page).post(kb_ai::kb_create_form))
+        .route("/kb/{id}", post(kb_ai::kb_edit_form))
         // Workflows, Dynamic Forms & Projects SSR UI
         .route("/workflows", get(workflows::workflows_page))
         .route(
@@ -161,6 +166,27 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/freeze-windows",
             get(workflows::api_list_freeze_windows).post(workflows::api_create_freeze_window),
         )
+        // Knowledge Base & Sovereign AI REST + SSE API
+        .route(
+            "/api/v1/kb",
+            get(kb_ai::api_list_kb).post(kb_ai::api_create_kb),
+        )
+        .route("/api/v1/kb/deflect", get(kb_ai::api_deflect_kb))
+        .route(
+            "/api/v1/kb/{id}",
+            get(kb_ai::api_get_kb).patch(kb_ai::api_patch_kb),
+        )
+        .route("/api/v1/ai/copilot", post(kb_ai::api_ai_copilot))
+        .route(
+            "/api/v1/ai/copilot/stream",
+            post(kb_ai::api_ai_copilot_stream),
+        )
+        .route(
+            "/api/v1/ai/workflows/generate",
+            post(kb_ai::api_ai_generate_workflow),
+        )
+        .route("/api/v1/ai/finops", get(kb_ai::api_ai_finops))
+        .route("/api/v1/ai/finops.csv", get(kb_ai::api_ai_finops_csv))
         // Live WebSocket
         .route("/ws", get(ws::ws_handler))
         .layer(axum_mw::from_fn_with_state(

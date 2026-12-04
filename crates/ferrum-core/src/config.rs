@@ -41,6 +41,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub cmdb: CmdbConfig,
     #[serde(default)]
+    pub ai: AiConfig,
+    #[serde(default)]
     pub webhooks: Vec<WebhookTargetConfig>,
 }
 
@@ -127,9 +129,9 @@ pub struct ModulesConfig {
     pub cmdb: bool,
     #[serde(default)]
     pub workflows: bool,
-    #[serde(default)]
+    #[serde(default, alias = "kb")]
     pub knowledge_base: bool,
-    #[serde(default)]
+    #[serde(default, alias = "ai")]
     pub sovereign_ai: bool,
 }
 
@@ -355,6 +357,55 @@ pub struct DynatraceConfig {
     pub default_entity_path: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiConfig {
+    /// "local_deterministic" (default offline), "ollama", or "openai_compat"
+    #[serde(default = "default_ai_provider")]
+    pub provider: String,
+    /// Optional local OpenAI-compatible endpoint (e.g. "http://127.0.0.1:11434").
+    #[serde(default)]
+    pub local_endpoint: Option<String>,
+    #[serde(default = "default_ai_local_model")]
+    pub local_model: String,
+    /// Optional external cloud OpenAI-compatible endpoint (must be https:// unless loopback).
+    #[serde(default)]
+    pub cloud_endpoint: Option<String>,
+    #[serde(default)]
+    pub cloud_model: Option<String>,
+    /// Override via `FERRUM_AI_CLOUD_API_KEY`.
+    #[serde(default)]
+    pub cloud_api_key: Option<String>,
+    /// Default sovereign-only policy for entities without an explicit `ai_entity_policies` row.
+    #[serde(default = "default_true")]
+    pub default_sovereign_only: bool,
+    #[serde(default = "default_ai_cache_max_entries")]
+    pub cache_max_entries: usize,
+    #[serde(default = "default_ai_cache_ttl_secs")]
+    pub cache_ttl_secs: u64,
+    #[serde(default = "default_ai_monthly_budget_usd")]
+    pub default_monthly_budget_usd: f64,
+    #[serde(default = "default_ai_monthly_token_limit")]
+    pub default_monthly_token_limit: i64,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            provider: default_ai_provider(),
+            local_endpoint: None,
+            local_model: default_ai_local_model(),
+            cloud_endpoint: None,
+            cloud_model: None,
+            cloud_api_key: None,
+            default_sovereign_only: true,
+            cache_max_entries: default_ai_cache_max_entries(),
+            cache_ttl_secs: default_ai_cache_ttl_secs(),
+            default_monthly_budget_usd: default_ai_monthly_budget_usd(),
+            default_monthly_token_limit: default_ai_monthly_token_limit(),
+        }
+    }
+}
+
 impl AppConfig {
     pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
         let mut cfg = if let Some(p) = path {
@@ -391,6 +442,9 @@ impl AppConfig {
             && let Some(ingest) = cfg.cmdb.agent_ingest.as_mut()
         {
             ingest.secret = secret;
+        }
+        if let Ok(api_key) = std::env::var("FERRUM_AI_CLOUD_API_KEY") {
+            cfg.ai.cloud_api_key = Some(api_key);
         }
 
         cfg.validate()?;
@@ -544,6 +598,40 @@ impl AppConfig {
                 ));
             }
         }
+
+        // Sovereign AI validation
+        if !matches!(
+            self.ai.provider.as_str(),
+            "local_deterministic" | "ollama" | "openai_compat"
+        ) {
+            return Err(ConfigError::Validation(format!(
+                "unsupported ai.provider '{}'; expected local_deterministic|ollama|openai_compat",
+                self.ai.provider
+            )));
+        }
+        if let Some(ep) = &self.ai.local_endpoint
+            && !(ep.starts_with("http://") || ep.starts_with("https://"))
+        {
+            return Err(ConfigError::Validation(
+                "ai.local_endpoint must start with http:// or https://".into(),
+            ));
+        }
+        if let Some(ep) = &self.ai.cloud_endpoint {
+            let is_loopback = ep.starts_with("http://127.0.0.1")
+                || ep.starts_with("http://localhost")
+                || ep.starts_with("http://[::1]");
+            if !ep.starts_with("https://") && !is_loopback {
+                return Err(ConfigError::Validation(
+                    "ai.cloud_endpoint must use https:// for non-loopback hosts".into(),
+                ));
+            }
+        }
+        if self.ai.default_monthly_budget_usd < 0.0 || self.ai.default_monthly_token_limit <= 0 {
+            return Err(ConfigError::Validation(
+                "ai.default_monthly_budget_usd must be >= 0 and default_monthly_token_limit > 0"
+                    .into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -634,4 +722,28 @@ fn default_imap_poll() -> u64 {
 
 fn default_cmdb_stale_hours() -> i64 {
     72
+}
+
+fn default_ai_provider() -> String {
+    "local_deterministic".to_string()
+}
+
+fn default_ai_local_model() -> String {
+    "llama3.2:3b".to_string()
+}
+
+fn default_ai_cache_max_entries() -> usize {
+    512
+}
+
+fn default_ai_cache_ttl_secs() -> u64 {
+    300
+}
+
+fn default_ai_monthly_budget_usd() -> f64 {
+    50.0
+}
+
+fn default_ai_monthly_token_limit() -> i64 {
+    1_000_000
 }

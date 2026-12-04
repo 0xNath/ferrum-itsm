@@ -17,10 +17,12 @@ async-trait.workspace = true
 axum.workspace = true
 chrono.workspace = true
 clap.workspace = true
+ferrum-ai = { path = "../ferrum-ai" }
 ferrum-blobs = { path = "../ferrum-blobs" }
 ferrum-cmdb = { path = "../ferrum-cmdb" }
 ferrum-core = { path = "../ferrum-core" }
 ferrum-db = { path = "../ferrum-db" }
+ferrum-kb = { path = "../ferrum-kb" }
 ferrum-mail = { path = "../ferrum-mail" }
 ferrum-tickets = { path = "../ferrum-tickets" }
 ferrum-webhooks = { path = "../ferrum-webhooks" }

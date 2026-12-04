@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% block title %}Knowledge Base Explorer - Ferrum ITSM{% endblock %}
+{% block content %}
+<div class="kpi-row">
+  <div class="kpi">
+    <div class="kpi-label">Authorized Articles</div>
+    <div class="kpi-value">{{ articles.len() }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Public Self-Service</div>
+    <div class="kpi-value">{{ total_public }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Internal Runbooks</div>
+    <div class="kpi-value">{{ total_internal }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">SecretGuard Public Shield</div>
+    <div class="kpi-value">Active</div>
+  </div>
+</div>
+
+{% if !message.is_empty() %}
+<div class="alert alert-info">{{ message }}</div>
+{% endif %}
+{% if !error.is_empty() %}
+<div class="alert alert-danger">{{ error }}</div>
+{% endif %}
+
+<div class="card">
+  <h1 class="card-title">Knowledge Base Explorer (ACL-First Native FTS)</h1>
+  <form class="toolbar" method="get" action="/kb">
+    <input class="form-control" type="search" name="q" value="{{ q }}" placeholder="Search articles, runbooks, tags (SQLite FTS5 / PostgreSQL tsvector)...">
+    <button class="btn btn-primary" type="submit">Search KB</button>
+    {% if !q.is_empty() %}
+    <a class="btn btn-secondary" href="/kb">Reset</a>
+    {% endif %}
+  </form>
+
+  {% if articles.is_empty() %}
+  <p class="muted">No Knowledge Base articles match your query in your authorized entity scope.</p>
+  {% else %}
+  <div class="kb-grid">
+    {% for art in articles %}
+    <article class="kb-card">
+      <div class="kb-card-header">
+        <h2 class="kb-card-title">{{ art.title }}</h2>
+        <div class="inline-actions">
+          {% if art.is_internal %}
+          <span class="badge badge-private">Internal</span>
+          {% else %}
+          <span class="badge sla-ontrack">Public</span>
+          {% endif %}
+          <span class="badge">v{{ art.version }}</span>
+        </div>
+      </div>
+      <div class="mono muted">{{ art.entity_path }} · slug: {{ art.slug }} · updated {{ art.updated_at }}</div>
+      <p class="kb-body">{{ art.body_md }}</p>
+      {% if !art.tags_csv.is_empty() %}
+      <div class="muted">Tags: <span class="mono">{{ art.tags_csv }}</span></div>
+      {% endif %}
+      {% if can_write %}
+      <details class="kb-edit-details">
+        <summary>Edit Article (creates revision v{{ art.version + 1 }})</summary>
+        <form method="post" action="/kb/{{ art.id }}">
+          <div class="form-group">
+            <label class="form-label">Title</label>
+            <input class="form-control" name="title" type="text" value="{{ art.title }}" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Visibility</label>
+            <select class="form-control" name="visibility">
+              <option value="Public" {% if !art.is_internal %}selected{% endif %}>Public (Self-Service + SecretGuard Block)</option>
+              <option value="Internal" {% if art.is_internal %}selected{% endif %}>Internal (Technicians Only)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Tags (comma-separated)</label>
+            <input class="form-control" name="tags" type="text" value="{{ art.tags_csv }}">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Markdown Body</label>
+            <textarea class="form-control" name="body_md" rows="4" required>{{ art.body_md }}</textarea>
+          </div>
+          <button class="btn btn-primary btn-sm" type="submit">Save Revision</button>
+        </form>
+      </details>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+
+{% if can_write && !entities.is_empty() %}
+<div class="card">
+  <h2 class="card-title">Publish New Knowledge Base Article</h2>
+  <p class="muted">Public articles are automatically scanned by <strong>SecretGuard</strong> before publication to prevent accidental IBAN, token, or key leaks.</p>
+  <form method="post" action="/kb">
+    <div class="grid-2">
+      <div class="form-group">
+        <label class="form-label" for="kb-entity">Entity Scope</label>
+        <select class="form-control" id="kb-entity" name="entity_id" required>
+          {% for e in entities %}
+          <option value="{{ e.id }}">{{ e.name }} ({{ e.path }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="kb-visibility">Visibility</label>
+        <select class="form-control" id="kb-visibility" name="visibility">
+          <option value="Public">Public (Visible to Requesters &amp; Deflection)</option>
+          {% if can_read_internal %}
+          <option value="Internal">Internal (Technicians Only)</option>
+          {% endif %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="kb-title">Title</label>
+        <input class="form-control" id="kb-title" name="title" type="text" required placeholder="e.g. Zero-Trust VPN Setup Guide">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="kb-slug">Slug (optional)</label>
+        <input class="form-control" id="kb-slug" name="slug" type="text" placeholder="auto-generated-from-title">
+      </div>
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="kb-tags">Tags (comma-separated)</label>
+      <input class="form-control" id="kb-tags" name="tags" type="text" placeholder="vpn, network, self-service">
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="kb-body">Content (Markdown)</label>
+      <textarea class="form-control" id="kb-body" name="body_md" rows="5" required placeholder="Step-by-step resolution instructions..."></textarea>
+    </div>
+    <button class="btn btn-primary" type="submit">Publish Article</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

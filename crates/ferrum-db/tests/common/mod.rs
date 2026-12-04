@@ -9,11 +9,12 @@ use std::collections::BTreeSet;
 use chrono::{Duration, Utc};
 use ferrum_core::{Entity, EntityPath, Permission, Role};
 use ferrum_db::{
-    AttachmentRecord, AttachmentRepo, CiItemRecord, CiRelationRecord, CiTypeRecord, CmdbRepo,
-    Database, DriftFindingRecord, EntityRepo, EntityScope, FollowupRecord, FormDefinitionRecord,
-    FreezeWindowRecord, OidcAssignmentInput, OidcUserUpsert, ProjectRecord, QuickView,
-    TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo, WorkflowApprovalRecord,
-    WorkflowDefinitionRecord, WorkflowInstanceRecord, WorkflowRepo,
+    AiEntityPolicyRecord, AiRepo, AiUsageRecord, AttachmentRecord, AttachmentRepo, CiItemRecord,
+    CiRelationRecord, CiTypeRecord, CmdbRepo, Database, DriftFindingRecord, EntityRepo,
+    EntityScope, FollowupRecord, FormDefinitionRecord, FreezeWindowRecord, KbArticleRecord, KbRepo,
+    KbRevisionRecord, KbSearchFilter, OidcAssignmentInput, OidcUserUpsert, ProjectRecord,
+    QuickView, TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo,
+    WorkflowApprovalRecord, WorkflowDefinitionRecord, WorkflowInstanceRecord, WorkflowRepo,
 };
 use uuid::Uuid;
 
@@ -762,5 +763,146 @@ pub async fn workflows_scenario(db: &Database) {
     assert_eq!(
         db.get_project(proj.id).await.unwrap().unwrap().stage,
         "Security"
+    );
+}
+
+pub async fn kb_ai_scenario(db: &Database) {
+    let sfx = Uuid::new_v4().simple().to_string();
+    let fr = entity(db, None, &format!("kbfr{}", &sfx[..8])).await;
+    let de = entity(db, None, &format!("kbde{}", &sfx[..8])).await;
+    let u = user(db, &format!("kbuser_{}", &sfx[..8])).await;
+    let now = Utc::now();
+
+    let pub_art = KbArticleRecord {
+        id: Uuid::new_v4(),
+        entity_id: fr.id,
+        entity_path: fr.path.as_str().to_string(),
+        slug: format!("vpn-guide-{}", &sfx[..8]),
+        title: format!("WireGuard VPN Troubleshooting {}", &sfx[..6]),
+        body_md: "Restart the WireGuard tunnel and verify UDP 51820 firewall rules.".into(),
+        tags_json: r#"["vpn","network"]"#.into(),
+        visibility: "Public".into(),
+        version: 1,
+        embedding_json: "[0.5, 0.5]".into(),
+        author_id: u.id,
+        created_at: now,
+        updated_at: now,
+    };
+    let int_art = KbArticleRecord {
+        id: Uuid::new_v4(),
+        entity_id: fr.id,
+        entity_path: fr.path.as_str().to_string(),
+        slug: format!("bgp-runbook-{}", &sfx[..8]),
+        title: format!(
+            "Internal BGP Peering WireGuard Secret Runbook {}",
+            &sfx[..6]
+        ),
+        body_md: "Internal-only peering router commands for WireGuard backbone.".into(),
+        tags_json: r#"["bgp","internal"]"#.into(),
+        visibility: "Internal".into(),
+        version: 1,
+        embedding_json: "[0.5, 0.5]".into(),
+        author_id: u.id,
+        created_at: now,
+        updated_at: now,
+    };
+    let de_art = KbArticleRecord {
+        id: Uuid::new_v4(),
+        entity_id: de.id,
+        entity_path: de.path.as_str().to_string(),
+        slug: format!("de-vpn-{}", &sfx[..8]),
+        title: format!("Berlin WireGuard Guide {}", &sfx[..6]),
+        body_md: "Germany WireGuard endpoints.".into(),
+        tags_json: r#"["vpn"]"#.into(),
+        visibility: "Public".into(),
+        version: 1,
+        embedding_json: "[0.5, 0.5]".into(),
+        author_id: u.id,
+        created_at: now,
+        updated_at: now,
+    };
+
+    db.create_kb_article(&pub_art).await.unwrap();
+    db.create_kb_article(&int_art).await.unwrap();
+    db.create_kb_article(&de_art).await.unwrap();
+
+    let rev = KbRevisionRecord {
+        id: Uuid::new_v4(),
+        article_id: pub_art.id,
+        version: 1,
+        title: pub_art.title.clone(),
+        body_md: pub_art.body_md.clone(),
+        tags_json: pub_art.tags_json.clone(),
+        visibility: pub_art.visibility.clone(),
+        author_id: u.id,
+        created_at: now,
+    };
+    db.create_kb_revision(&rev).await.unwrap();
+    assert_eq!(db.list_kb_revisions(pub_art.id).await.unwrap().len(), 1);
+
+    // Requester in FR (Public only) MUST NOT see Internal FR or Public DE articles via FTS.
+    let req_hits = db
+        .search_kb_articles(&KbSearchFilter {
+            q: Some(format!("WireGuard {}", &sfx[..6])),
+            public_scopes: vec![scope(&fr.path, true)],
+            internal_scopes: vec![],
+            limit: Some(10),
+        })
+        .await
+        .unwrap();
+    assert_eq!(req_hits.len(), 1);
+    assert_eq!(req_hits[0].id, pub_art.id);
+
+    // Technician in FR (Public + Internal) sees both FR articles, still NOT DE.
+    let tech_hits = db
+        .search_kb_articles(&KbSearchFilter {
+            q: Some(format!("WireGuard {}", &sfx[..6])),
+            public_scopes: vec![scope(&fr.path, true)],
+            internal_scopes: vec![scope(&fr.path, true)],
+            limit: Some(10),
+        })
+        .await
+        .unwrap();
+    assert_eq!(tech_hits.len(), 2);
+    assert!(tech_hits.iter().all(|a| a.entity_id == fr.id));
+
+    // AI entity policy + FinOps usage ledger roundtrip
+    let policy = AiEntityPolicyRecord {
+        entity_path: fr.path.as_str().to_string(),
+        sovereign_only: true,
+        monthly_budget_usd: 42.5,
+        monthly_token_limit: 500_000,
+        updated_at: now,
+    };
+    db.upsert_ai_policy(&policy).await.unwrap();
+    let loaded_pol = db.get_ai_policy(fr.path.as_str()).await.unwrap().unwrap();
+    assert!(loaded_pol.sovereign_only);
+    assert!((loaded_pol.monthly_budget_usd - 42.5).abs() < 1e-6);
+
+    let usage = AiUsageRecord {
+        id: Uuid::new_v4(),
+        entity_path: fr.path.as_str().to_string(),
+        user_id: u.id,
+        action: "summarize_ticket".into(),
+        provider: "local_deterministic".into(),
+        model: "llama3.2:3b".into(),
+        prompt_tokens: 120,
+        completion_tokens: 80,
+        estimated_cost_usd: 0.0,
+        cache_hit: false,
+        sovereign_local: true,
+        redacted_secrets: 1,
+        latency_ms: 14,
+        created_at: now,
+    };
+    db.record_ai_usage(&usage).await.unwrap();
+    let listed = db
+        .list_ai_usage(Some(now - Duration::minutes(1)))
+        .await
+        .unwrap();
+    assert!(
+        listed
+            .iter()
+            .any(|r| r.id == usage.id && r.redacted_secrets == 1)
     );
 }

@@ -9,13 +9,14 @@ use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use uuid::Uuid;
 
 use crate::repo::{
-    AttachmentRecord, AttachmentRepo, AuditRepo, CiItemRecord, CiRelationRecord, CiTypeRecord,
-    CmdbRepo, DbError, DriftFindingRecord, EntityRepo, FollowupRecord, FormDefinitionRecord,
-    FreezeWindowRecord, NewAuditEntry, OidcAssignmentInput, OidcUpsertOutcome, OidcUserUpsert,
-    ProjectRecord, QuickView, SSO_PASSWORD_MARKER, TERMINAL_STATUSES, TicketRecord, TicketRepo,
-    TicketSearchFilter, UserRecord, UserRepo, WorkflowApprovalRecord, WorkflowDefinitionRecord,
-    WorkflowInstanceRecord, WorkflowRepo, parse_permissions_json, sanitize_username, search_tokens,
-    serialize_permissions_json,
+    AiEntityPolicyRecord, AiRepo, AiUsageRecord, AttachmentRecord, AttachmentRepo, AuditRepo,
+    CiItemRecord, CiRelationRecord, CiTypeRecord, CmdbRepo, DbError, DriftFindingRecord,
+    EntityRepo, EntityScope, FollowupRecord, FormDefinitionRecord, FreezeWindowRecord,
+    KbArticleRecord, KbRepo, KbRevisionRecord, KbSearchFilter, NewAuditEntry, OidcAssignmentInput,
+    OidcUpsertOutcome, OidcUserUpsert, ProjectRecord, QuickView, SSO_PASSWORD_MARKER,
+    TERMINAL_STATUSES, TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo,
+    WorkflowApprovalRecord, WorkflowDefinitionRecord, WorkflowInstanceRecord, WorkflowRepo,
+    parse_permissions_json, sanitize_username, search_tokens, serialize_permissions_json,
 };
 
 static POSTGRES_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/postgres");
@@ -1660,4 +1661,333 @@ fn row_to_project(r: sqlx::postgres::PgRow) -> Result<ProjectRecord, DbError> {
         created_at: r.try_get("created_at")?,
         updated_at: r.try_get("updated_at")?,
     })
+}
+
+fn push_pg_scope_clause<'a>(qb: &mut QueryBuilder<'a, Postgres>, scopes: &'a [EntityScope]) {
+    qb.push("(");
+    for (i, scope) in scopes.iter().enumerate() {
+        if i > 0 {
+            qb.push(" OR ");
+        }
+        if scope.recursive {
+            qb.push("a.entity_path LIKE ");
+            qb.push_bind(format!("{}%", scope.path));
+        } else {
+            qb.push("a.entity_path = ");
+            qb.push_bind(scope.path.as_str());
+        }
+    }
+    qb.push(")");
+}
+
+fn row_to_kb_article(r: sqlx::postgres::PgRow) -> Result<KbArticleRecord, DbError> {
+    Ok(KbArticleRecord {
+        id: r.try_get("id")?,
+        entity_id: r.try_get("entity_id")?,
+        entity_path: r.try_get("entity_path")?,
+        slug: r.try_get("slug")?,
+        title: r.try_get("title")?,
+        body_md: r.try_get("body_md")?,
+        tags_json: r.try_get("tags_json")?,
+        visibility: r.try_get("visibility")?,
+        version: r.try_get("version")?,
+        embedding_json: r.try_get("embedding_json")?,
+        author_id: r.try_get("author_id")?,
+        created_at: r.try_get("created_at")?,
+        updated_at: r.try_get("updated_at")?,
+    })
+}
+
+fn row_to_kb_revision(r: sqlx::postgres::PgRow) -> Result<KbRevisionRecord, DbError> {
+    Ok(KbRevisionRecord {
+        id: r.try_get("id")?,
+        article_id: r.try_get("article_id")?,
+        version: r.try_get("version")?,
+        title: r.try_get("title")?,
+        body_md: r.try_get("body_md")?,
+        tags_json: r.try_get("tags_json")?,
+        visibility: r.try_get("visibility")?,
+        author_id: r.try_get("author_id")?,
+        created_at: r.try_get("created_at")?,
+    })
+}
+
+#[async_trait]
+impl KbRepo for PostgresStore {
+    async fn create_kb_article(&self, article: &KbArticleRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO kb_articles (
+                id, entity_id, entity_path, slug, title, body_md, tags_json,
+                visibility, version, embedding_json, author_id, created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+        )
+        .bind(article.id)
+        .bind(article.entity_id)
+        .bind(&article.entity_path)
+        .bind(&article.slug)
+        .bind(&article.title)
+        .bind(&article.body_md)
+        .bind(&article.tags_json)
+        .bind(&article.visibility)
+        .bind(article.version)
+        .bind(&article.embedding_json)
+        .bind(article.author_id)
+        .bind(article.created_at)
+        .bind(article.updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn update_kb_article(&self, article: &KbArticleRecord) -> Result<(), DbError> {
+        let res = sqlx::query(
+            "UPDATE kb_articles SET
+                title = $2,
+                body_md = $3,
+                tags_json = $4,
+                visibility = $5,
+                version = $6,
+                embedding_json = $7,
+                updated_at = $8
+             WHERE id = $1",
+        )
+        .bind(article.id)
+        .bind(&article.title)
+        .bind(&article.body_md)
+        .bind(&article.tags_json)
+        .bind(&article.visibility)
+        .bind(article.version)
+        .bind(&article.embedding_json)
+        .bind(article.updated_at)
+        .execute(&self.pool)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(DbError::NotFound(article.id.to_string()));
+        }
+        Ok(())
+    }
+
+    async fn get_kb_article(&self, id: Uuid) -> Result<Option<KbArticleRecord>, DbError> {
+        let row = sqlx::query("SELECT * FROM kb_articles WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(row_to_kb_article).transpose()
+    }
+
+    async fn get_kb_article_by_slug(&self, slug: &str) -> Result<Option<KbArticleRecord>, DbError> {
+        let row = sqlx::query("SELECT * FROM kb_articles WHERE slug = $1")
+            .bind(slug)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(row_to_kb_article).transpose()
+    }
+
+    async fn list_kb_articles(&self) -> Result<Vec<KbArticleRecord>, DbError> {
+        let rows = sqlx::query("SELECT * FROM kb_articles ORDER BY updated_at DESC")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter().map(row_to_kb_article).collect()
+    }
+
+    async fn search_kb_articles(
+        &self,
+        filter: &KbSearchFilter,
+    ) -> Result<Vec<KbArticleRecord>, DbError> {
+        if filter.public_scopes.is_empty() && filter.internal_scopes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tokens = filter.q.as_deref().map(search_tokens).unwrap_or_default();
+
+        let mut qb = QueryBuilder::<Postgres>::new("SELECT a.* FROM kb_articles a");
+        if !tokens.is_empty() {
+            qb.push(" INNER JOIN kb_search s ON s.article_id = a.id");
+        }
+        qb.push(" WHERE (");
+        let mut has_clause = false;
+        if !filter.public_scopes.is_empty() {
+            qb.push("(a.visibility = 'Public' AND ");
+            push_pg_scope_clause(&mut qb, &filter.public_scopes);
+            qb.push(")");
+            has_clause = true;
+        }
+        if !filter.internal_scopes.is_empty() {
+            if has_clause {
+                qb.push(" OR ");
+            }
+            qb.push("(a.visibility = 'Internal' AND ");
+            push_pg_scope_clause(&mut qb, &filter.internal_scopes);
+            qb.push(")");
+        }
+        qb.push(")");
+
+        if !tokens.is_empty() {
+            let tsq = tokens
+                .iter()
+                .map(|t| format!("{t}:*"))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            qb.push(" AND s.doc @@ to_tsquery('simple', ");
+            qb.push_bind(tsq.clone());
+            qb.push(") ORDER BY ts_rank(s.doc, to_tsquery('simple', ");
+            qb.push_bind(tsq);
+            qb.push(")) DESC, a.updated_at DESC");
+        } else {
+            qb.push(" ORDER BY a.updated_at DESC");
+        }
+
+        if let Some(limit) = filter.limit {
+            qb.push(" LIMIT ");
+            qb.push_bind(limit.max(1));
+        }
+
+        let rows = qb.build().fetch_all(&self.pool).await?;
+        rows.into_iter().map(row_to_kb_article).collect()
+    }
+
+    async fn create_kb_revision(&self, rev: &KbRevisionRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO kb_revisions (
+                id, article_id, version, title, body_md, tags_json, visibility, author_id, created_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        )
+        .bind(rev.id)
+        .bind(rev.article_id)
+        .bind(rev.version)
+        .bind(&rev.title)
+        .bind(&rev.body_md)
+        .bind(&rev.tags_json)
+        .bind(&rev.visibility)
+        .bind(rev.author_id)
+        .bind(rev.created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn list_kb_revisions(&self, article_id: Uuid) -> Result<Vec<KbRevisionRecord>, DbError> {
+        let rows =
+            sqlx::query("SELECT * FROM kb_revisions WHERE article_id = $1 ORDER BY version DESC")
+                .bind(article_id)
+                .fetch_all(&self.pool)
+                .await?;
+        rows.into_iter().map(row_to_kb_revision).collect()
+    }
+}
+
+fn row_to_ai_policy(r: sqlx::postgres::PgRow) -> Result<AiEntityPolicyRecord, DbError> {
+    Ok(AiEntityPolicyRecord {
+        entity_path: r.try_get("entity_path")?,
+        sovereign_only: r.try_get("sovereign_only")?,
+        monthly_budget_usd: r.try_get("monthly_budget_usd")?,
+        monthly_token_limit: r.try_get("monthly_token_limit")?,
+        updated_at: r.try_get("updated_at")?,
+    })
+}
+
+fn row_to_ai_usage(r: sqlx::postgres::PgRow) -> Result<AiUsageRecord, DbError> {
+    Ok(AiUsageRecord {
+        id: r.try_get("id")?,
+        entity_path: r.try_get("entity_path")?,
+        user_id: r.try_get("user_id")?,
+        action: r.try_get("action")?,
+        provider: r.try_get("provider")?,
+        model: r.try_get("model")?,
+        prompt_tokens: r.try_get("prompt_tokens")?,
+        completion_tokens: r.try_get("completion_tokens")?,
+        estimated_cost_usd: r.try_get("estimated_cost_usd")?,
+        cache_hit: r.try_get("cache_hit")?,
+        sovereign_local: r.try_get("sovereign_local")?,
+        redacted_secrets: r.try_get("redacted_secrets")?,
+        latency_ms: r.try_get("latency_ms")?,
+        created_at: r.try_get("created_at")?,
+    })
+}
+
+#[async_trait]
+impl AiRepo for PostgresStore {
+    async fn upsert_ai_policy(&self, policy: &AiEntityPolicyRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO ai_entity_policies (
+                entity_path, sovereign_only, monthly_budget_usd, monthly_token_limit, updated_at
+             ) VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (entity_path) DO UPDATE SET
+                sovereign_only = EXCLUDED.sovereign_only,
+                monthly_budget_usd = EXCLUDED.monthly_budget_usd,
+                monthly_token_limit = EXCLUDED.monthly_token_limit,
+                updated_at = EXCLUDED.updated_at",
+        )
+        .bind(&policy.entity_path)
+        .bind(policy.sovereign_only)
+        .bind(policy.monthly_budget_usd)
+        .bind(policy.monthly_token_limit)
+        .bind(policy.updated_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_ai_policy(
+        &self,
+        entity_path: &str,
+    ) -> Result<Option<AiEntityPolicyRecord>, DbError> {
+        let row = sqlx::query("SELECT * FROM ai_entity_policies WHERE entity_path = $1")
+            .bind(entity_path)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(row_to_ai_policy).transpose()
+    }
+
+    async fn list_ai_policies(&self) -> Result<Vec<AiEntityPolicyRecord>, DbError> {
+        let rows = sqlx::query("SELECT * FROM ai_entity_policies ORDER BY entity_path ASC")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter().map(row_to_ai_policy).collect()
+    }
+
+    async fn record_ai_usage(&self, usage: &AiUsageRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO ai_usage_ledger (
+                id, entity_path, user_id, action, provider, model,
+                prompt_tokens, completion_tokens, estimated_cost_usd,
+                cache_hit, sovereign_local, redacted_secrets, latency_ms, created_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+        )
+        .bind(usage.id)
+        .bind(&usage.entity_path)
+        .bind(usage.user_id)
+        .bind(&usage.action)
+        .bind(&usage.provider)
+        .bind(&usage.model)
+        .bind(usage.prompt_tokens)
+        .bind(usage.completion_tokens)
+        .bind(usage.estimated_cost_usd)
+        .bind(usage.cache_hit)
+        .bind(usage.sovereign_local)
+        .bind(usage.redacted_secrets)
+        .bind(usage.latency_ms)
+        .bind(usage.created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn list_ai_usage(
+        &self,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<Vec<AiUsageRecord>, DbError> {
+        let rows = if let Some(since_dt) = since {
+            sqlx::query(
+                "SELECT * FROM ai_usage_ledger WHERE created_at >= $1 ORDER BY created_at DESC",
+            )
+            .bind(since_dt)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query("SELECT * FROM ai_usage_ledger ORDER BY created_at DESC")
+                .fetch_all(&self.pool)
+                .await?
+        };
+        rows.into_iter().map(row_to_ai_usage).collect()
+    }
 }

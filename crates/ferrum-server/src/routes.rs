@@ -204,6 +204,7 @@ struct TicketDetailTemplate {
     attachments: Vec<AttachmentRecord>,
     can_read_private: bool,
     cmdb_enabled: bool,
+    ai_enabled: bool,
     linked_cis: Vec<CiItem>,
     available_cis: Vec<CiItem>,
     impact_score: u8,
@@ -792,6 +793,7 @@ pub async fn ticket_detail_page(
     } else {
         (Vec::new(), 0, Vec::new(), Vec::new())
     };
+    let ai_enabled = state.modules.is_enabled(ModuleId::SovereignAi);
     render_template(&TicketDetailTemplate {
         ticket,
         tto_sla: eval.tto_status.as_str().to_string(),
@@ -800,6 +802,7 @@ pub async fn ticket_detail_page(
         attachments,
         can_read_private,
         cmdb_enabled,
+        ai_enabled,
         linked_cis,
         available_cis,
         impact_score,

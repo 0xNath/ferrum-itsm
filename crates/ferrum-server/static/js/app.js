@@ -160,6 +160,162 @@
     connect();
   }
 
+  // ---- v0.5: Sovereign AI Copilot Panel on /tickets/{id} ----
+  function initCopilot() {
+    const panel = document.getElementById("ai-copilot-panel");
+    if (!panel) {
+      return;
+    }
+    const ticketId = panel.getAttribute("data-ticket-id");
+    const entityId = panel.getAttribute("data-entity-id");
+    const outputEl = document.getElementById("ai-copilot-output");
+    const badgesEl = document.getElementById("ai-copilot-badges");
+    const citationsEl = document.getElementById("ai-copilot-citations");
+    const buttons = Array.from(panel.querySelectorAll("[data-ai-action]"));
+
+    function addBadge(parent, text, cls) {
+      const span = document.createElement("span");
+      span.className = "badge " + cls;
+      span.textContent = text;
+      parent.appendChild(span);
+    }
+
+    async function invoke(action) {
+      if (outputEl) {
+        outputEl.textContent = "Running Sovereign AI (" + action + ")...";
+      }
+      if (badgesEl) {
+        badgesEl.replaceChildren();
+      }
+      if (citationsEl) {
+        citationsEl.replaceChildren();
+      }
+
+      try {
+        const resp = await fetch("/api/v1/ai/copilot", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ticket_id: ticketId,
+            entity_id: entityId,
+            action: action,
+            prompt: ""
+          })
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          if (outputEl) {
+            outputEl.textContent = "Copilot error: " + (data.error || ("HTTP " + resp.status));
+          }
+          return;
+        }
+        if (outputEl) {
+          outputEl.textContent = data.output || "";
+        }
+        if (badgesEl) {
+          addBadge(
+            badgesEl,
+            data.sovereign_local ? "Sovereign Local (" + data.model + ")" : "Hybrid Cloud (" + data.model + ")",
+            data.sovereign_local ? "badge-sovereign" : "badge-medium"
+          );
+          if (data.cache_hit) {
+            addBadge(badgesEl, "ACL Cache Hit", "sla-ontrack");
+          }
+          if (data.redacted_secrets > 0) {
+            addBadge(badgesEl, "SecretGuard Redacted: " + data.redacted_secrets, "sla-atrisk");
+          }
+        }
+        if (citationsEl && Array.isArray(data.citations) && data.citations.length > 0) {
+          const label = document.createElement("span");
+          label.className = "muted";
+          label.textContent = "Verifiable ACL Citations: ";
+          citationsEl.appendChild(label);
+          data.citations.forEach(function (c) {
+            const a = document.createElement("a");
+            a.href = "/kb?q=" + encodeURIComponent(c.slug);
+            a.className = "badge";
+            a.textContent = c.title + " [" + c.visibility + "]";
+            citationsEl.appendChild(a);
+          });
+        }
+      } catch (_err) {
+        if (outputEl) {
+          outputEl.textContent = "Copilot request failed.";
+        }
+      }
+    }
+
+    buttons.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        const action = btn.getAttribute("data-ai-action");
+        if (action) {
+          invoke(action);
+        }
+      });
+    });
+  }
+
+  // ---- v0.5: Live KB Deflection on /portal ----
+  function initPortalDeflection() {
+    const titleInput = document.getElementById("title");
+    const box = document.getElementById("portal-kb-deflection");
+    const list = document.getElementById("portal-kb-deflection-list");
+    if (!titleInput || !box || !list) {
+      return;
+    }
+    const urlBase = box.getAttribute("data-deflect-url") || "/api/v1/kb/deflect";
+    let timer = null;
+    let seq = 0;
+
+    async function refresh() {
+      const q = (titleInput.value || "").trim();
+      if (q.length < 3) {
+        box.classList.add("hidden");
+        list.replaceChildren();
+        return;
+      }
+      const mine = ++seq;
+      try {
+        const resp = await fetch(urlBase + "?q=" + encodeURIComponent(q) + "&limit=4", {
+          credentials: "same-origin",
+          headers: { Accept: "application/json" }
+        });
+        if (!resp.ok || mine !== seq) {
+          return;
+        }
+        const items = await resp.json();
+        list.replaceChildren();
+        if (!Array.isArray(items) || items.length === 0) {
+          box.classList.add("hidden");
+          return;
+        }
+        items.forEach(function (art) {
+          const li = document.createElement("li");
+          const link = document.createElement("a");
+          link.href = "/kb?q=" + encodeURIComponent(art.slug);
+          link.textContent = art.title;
+          const snip = document.createElement("div");
+          snip.className = "muted";
+          snip.textContent = art.snippet || "";
+          li.appendChild(link);
+          li.appendChild(snip);
+          list.appendChild(li);
+        });
+        box.classList.remove("hidden");
+      } catch (_err) {
+        // Silently degrade if KB module is disabled
+      }
+    }
+
+    titleInput.addEventListener("input", function () {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(refresh, 250);
+    });
+  }
+
   initConsoleSearch();
   initLive();
+  initCopilot();
+  initPortalDeflection();
 })();

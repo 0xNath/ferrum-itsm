@@ -308,6 +308,60 @@
       simBtn.addEventListener("click", runSimulation);
     }
 
+    // v0.5: Sovereign AI Workflow DAG Generator
+    const aiPromptInput = document.getElementById("wf-ai-prompt");
+    const aiGenBtn = document.getElementById("wf-ai-generate-btn");
+    const aiStatus = document.getElementById("wf-ai-status");
+
+    async function generateWithAi() {
+      const prompt = (aiPromptInput && aiPromptInput.value ? aiPromptInput.value : "").trim();
+      if (!prompt) {
+        if (aiStatus) {
+          aiStatus.textContent = "Enter a workflow description first.";
+        }
+        return;
+      }
+      if (aiStatus) {
+        aiStatus.textContent = "Generating & validating DAG via Sovereign AI...";
+      }
+      try {
+        const resp = await fetch("/api/v1/ai/workflows/generate", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: prompt })
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.workflow) {
+          if (aiStatus) {
+            aiStatus.textContent = "AI generation failed: " + (data.error || ("HTTP " + resp.status));
+          }
+          return;
+        }
+        const wf = data.workflow;
+        workflows.unshift(wf);
+        const opt = document.createElement("option");
+        opt.value = wf.id;
+        opt.textContent = wf.name + " (" + wf.target_kind + " · " + wf.nodes.length + " nodes)";
+        select.prepend(opt);
+        select.value = wf.id;
+        renderDag(wf, null);
+        if (aiStatus) {
+          aiStatus.textContent =
+            "Validated DAG loaded (" + wf.nodes.length + " nodes, topological order: " +
+            (Array.isArray(data.topological_order) ? data.topological_order.join(" -> ") : "ok") + ").";
+        }
+      } catch (_err) {
+        if (aiStatus) {
+          aiStatus.textContent = "AI workflow generation request failed.";
+        }
+      }
+    }
+
+    if (aiGenBtn) {
+      aiGenBtn.addEventListener("click", generateWithAi);
+    }
+
     renderDag(currentWorkflow(), null);
   }
 

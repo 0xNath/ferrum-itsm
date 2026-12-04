@@ -600,8 +600,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "ferrum-ai"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "ferrum-blobs",
+ "ferrum-core",
+ "ferrum-db",
+ "ferrum-kb",
+ "ferrum-workflows",
+ "hex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ferrum-blobs"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -619,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-cmdb"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "ferrum-core",
@@ -639,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "argon2",
  "async-trait",
@@ -660,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-db"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -675,8 +697,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrum-kb"
+version = "0.5.0"
+dependencies = [
+ "chrono",
+ "ferrum-blobs",
+ "ferrum-core",
+ "ferrum-db",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "ferrum-mail"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -695,17 +732,19 @@ dependencies = [
 
 [[package]]
 name = "ferrum-server"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "askama",
  "async-trait",
  "axum",
  "chrono",
  "clap",
+ "ferrum-ai",
  "ferrum-blobs",
  "ferrum-cmdb",
  "ferrum-core",
  "ferrum-db",
+ "ferrum-kb",
  "ferrum-mail",
  "ferrum-tickets",
  "ferrum-webhooks",
@@ -727,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-tickets"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "ferrum-core",
@@ -741,7 +780,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-webhooks"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "ferrum-core",
@@ -759,7 +798,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-workflows"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "ferrum-cmdb",

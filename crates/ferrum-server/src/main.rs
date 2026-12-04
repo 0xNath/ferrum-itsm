@@ -46,6 +46,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cli.seed_demo && cli.config.is_none() {
         config.modules.cmdb = true;
         config.modules.workflows = true;
+        config.modules.knowledge_base = true;
+        config.modules.sovereign_ai = true;
     }
 
     if cli.check {

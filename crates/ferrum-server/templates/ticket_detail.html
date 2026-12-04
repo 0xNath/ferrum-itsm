@@ -68,6 +68,26 @@
   </div>
   {% endif %}
 
+  {% if ai_enabled %}
+  <div class="card copilot-card" id="ai-copilot-panel" data-ticket-id="{{ ticket.id }}" data-entity-id="{{ ticket.entity_id }}">
+    <div class="wf-header">
+      <div>
+        <h2 class="card-title">Sovereign AI Copilot (ACL-Before-LLM RAG)</h2>
+        <p class="muted">Grounded strictly on Knowledge Base articles authorized for your role and entity. All invocations are logged to the FinOps ledger and SHA-256 audit chain.</p>
+      </div>
+      <div class="inline-actions" id="ai-copilot-badges"></div>
+    </div>
+    <div class="inline-actions copilot-actions">
+      <button class="btn btn-primary btn-sm" type="button" data-ai-action="summarize_ticket">Summarize Ticket</button>
+      <button class="btn btn-secondary btn-sm" type="button" data-ai-action="draft_reply">Draft Reply</button>
+      <button class="btn btn-secondary btn-sm" type="button" data-ai-action="auto_triage">Auto-Triage</button>
+      <button class="btn btn-secondary btn-sm" type="button" data-ai-action="generate_kb_draft">Generate KB Draft</button>
+    </div>
+    <div class="copilot-output-box" id="ai-copilot-output">Select an action above to invoke the Sovereign AI Copilot.</div>
+    <div class="copilot-citations" id="ai-copilot-citations"></div>
+  </div>
+  {% endif %}
+
   <div class="card">
     <h2 class="card-title">Live Timeline</h2>
     <ul id="live-events"></ul>

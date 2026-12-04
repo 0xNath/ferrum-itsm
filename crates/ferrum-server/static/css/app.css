@@ -571,3 +571,142 @@ body {
 .btn-danger:hover {
   background: #b91c1c;
 }
+
+/* --- v0.5: Knowledge Base, Sovereign AI Copilot, Deflection & FinOps --- */
+.hidden {
+  display: none;
+}
+
+.kb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.kb-card {
+  border: 1px solid var(--tblr-border);
+  border-radius: var(--tblr-radius);
+  padding: 1rem 1.15rem;
+  background: var(--tblr-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.kb-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.kb-card-title {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.kb-body {
+  white-space: pre-wrap;
+  margin: 0.25rem 0;
+  font-size: 0.92rem;
+}
+
+.kb-edit-details {
+  margin-top: 0.5rem;
+  border-top: 1px solid var(--tblr-border);
+  padding-top: 0.5rem;
+}
+
+.kb-edit-details summary {
+  cursor: pointer;
+  color: var(--tblr-primary);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.badge-sovereign {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+}
+
+.copilot-card {
+  border-left: 4px solid #16a34a;
+}
+
+.copilot-actions {
+  margin-bottom: 0.75rem;
+}
+
+.copilot-output-box {
+  background: #f8fafc;
+  border: 1px solid var(--tblr-border);
+  border-radius: var(--tblr-radius);
+  padding: 0.85rem 1rem;
+  white-space: pre-wrap;
+  font-size: 0.92rem;
+  min-height: 3.5rem;
+}
+
+.copilot-citations {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.65rem;
+}
+
+.deflection-box {
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  border-radius: var(--tblr-radius);
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.deflection-list {
+  margin: 0.4rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.deflection-list li {
+  margin-bottom: 0.35rem;
+}
+
+.wf-ai-bar {
+  margin: 0.75rem 0;
+  padding: 0.75rem 1rem;
+  background: #f8fafc;
+  border: 1px solid var(--tblr-border);
+  border-radius: var(--tblr-radius);
+}
+
+.budget-bar-track {
+  width: 140px;
+  height: 10px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 0.5rem;
+}
+
+.budget-bar-fill {
+  height: 100%;
+  background: #206bc4;
+  border-radius: 999px;
+}
+
+.pct-0 { width: 0%; }
+.pct-10 { width: 10%; }
+.pct-20 { width: 20%; }
+.pct-30 { width: 30%; }
+.pct-40 { width: 40%; }
+.pct-50 { width: 50%; }
+.pct-60 { width: 60%; }
+.pct-70 { width: 70%; }
+.pct-80 { width: 80%; background: #d97706; }
+.pct-90 { width: 90%; background: #d97706; }
+.pct-100 { width: 100%; background: #dc2626; }

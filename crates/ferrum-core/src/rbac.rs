@@ -38,6 +38,16 @@ pub enum Permission {
     WorkflowManage,
     #[serde(rename = "project:manage")]
     ProjectManage,
+    #[serde(rename = "kb:read")]
+    KbRead,
+    #[serde(rename = "kb:write")]
+    KbWrite,
+    #[serde(rename = "kb:read_internal")]
+    KbReadInternal,
+    #[serde(rename = "ai:use")]
+    AiUse,
+    #[serde(rename = "ai:finops_read")]
+    AiFinopsRead,
 }
 
 impl Permission {
@@ -57,6 +67,11 @@ impl Permission {
             Self::WorkflowRead => "workflow:read",
             Self::WorkflowManage => "workflow:manage",
             Self::ProjectManage => "project:manage",
+            Self::KbRead => "kb:read",
+            Self::KbWrite => "kb:write",
+            Self::KbReadInternal => "kb:read_internal",
+            Self::AiUse => "ai:use",
+            Self::AiFinopsRead => "ai:finops_read",
         }
     }
 
@@ -76,6 +91,11 @@ impl Permission {
             "workflow:read" => Some(Self::WorkflowRead),
             "workflow:manage" => Some(Self::WorkflowManage),
             "project:manage" => Some(Self::ProjectManage),
+            "kb:read" => Some(Self::KbRead),
+            "kb:write" => Some(Self::KbWrite),
+            "kb:read_internal" => Some(Self::KbReadInternal),
+            "ai:use" => Some(Self::AiUse),
+            "ai:finops_read" => Some(Self::AiFinopsRead),
             _ => None,
         }
     }
@@ -96,6 +116,11 @@ impl Permission {
             Self::WorkflowRead,
             Self::WorkflowManage,
             Self::ProjectManage,
+            Self::KbRead,
+            Self::KbWrite,
+            Self::KbReadInternal,
+            Self::AiUse,
+            Self::AiFinopsRead,
         ])
     }
 }

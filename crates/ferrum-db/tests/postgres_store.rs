@@ -180,3 +180,10 @@ async fn postgres_workflows_roundtrip() {
         common::workflows_scenario(&db).await;
     }
 }
+
+#[tokio::test]
+async fn postgres_kb_ai_roundtrip() {
+    if let Some(db) = pg_db("postgres kb_ai").await {
+        common::kb_ai_scenario(&db).await;
+    }
+}

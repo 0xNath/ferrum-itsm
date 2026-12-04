@@ -3,6 +3,34 @@
 All notable changes to Ferrum ITSM will be documented in this file.
 Versioning follows Semantic Versioning (`0.x.y` during initial development; `1.0.0` reserved for production GA).
 
+## [0.5.0] - 2026-12-04
+
+Implements the Knowledge Base (`ferrum-kb`) and Native Sovereign Hybrid AI Copilot (`ferrum-ai`) milestone from [docs/ROADMAP.md](docs/ROADMAP.md).
+
+### Added
+- **Knowledge Base Crate (`crates/ferrum-kb/`)**:
+  - Versioned `KbArticle` (`Public` | `Internal`) and revision history (`kb_revisions`) with strict `AuthorizedContext` RBAC (`kb:read`, `kb:write`, `kb:read_internal`) and entity materialized-path isolation.
+  - Mandatory `SecretGuard` scan before publishing `Public` articles to block accidental credential/PII leaks.
+  - Zero-egress local text extraction helper (`extract_text_from_attachment`) and deterministic pure-Rust 64-dim feature-hashing embeddings (`compute_text_embedding`, `cosine_similarity`) for hybrid vector RAG (zero custom `pgvector` extension required in CI, with optional `pgvector` upgrade path).
+  - Native FTS self-service deflection matcher (`suggest_deflections`) backed by SQLite FTS5 (`kb_fts`) and PostgreSQL `tsvector` + GIN (`kb_search`).
+- **Native Sovereign Hybrid AI Crate (`crates/ferrum-ai/`)**:
+  - Pluggable `LlmProvider` trait with `OpenAiCompatProvider` (Ollama / vLLM / HTTPS-enforced cloud endpoints), `DeterministicLocalProvider`, and `MockLlmProvider`.
+  - `SovereignCircuitBreaker` (`Closed` -> `Open` -> `HalfOpen`) and `SovereignRouter`: entities with `sovereign_only = true` strictly fail closed with `AiError::SovereignFailClosed` and never fail over to cloud; hybrid entities run `SecretGuard` on every prompt before external egress.
+  - **ACL-Before-LLM Hybrid RAG** (`hybrid_retrieve`): filters candidate documents by `AuthorizedContext` (`entity_path` + `Public`/`Internal` visibility) BEFORE pure-Rust BM25 + cosine vector scoring and Reciprocal Rank Fusion (`1 / (60 + rank)`), returning verifiable citations.
+  - **ACL-Scoped Bounded LRU+TTL Prompt Cache** (`AclScopedCache`): hashes `(user_id, sorted entity_scopes, can_read_private, sovereign_only, model, action, normalized_prompt)` with SHA-256 to guarantee zero cross-user or cross-entity cache leakage.
+  - **FinOps Ledger & Governance**: per-entity monthly spend/token caps (80% warning, 100% hard block) and OWASP CSV formula-injection safe exporter (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`).
+  - **Copilot & AI Workflow Designer**: `summarize_ticket`, `draft_reply`, `auto_triage`, `generate_kb_draft`, and `generate_workflow_dag` (producing a `WorkflowDefinition` validated by `ferrum_workflows::validate_dag()`), all audited in the SHA-256 hash chain (`ai.copilot_used`, `ai.workflow_generated`).
+- **Database Migrations (`0007_kb_ai.sql` for SQLite & PostgreSQL 16)**:
+  - `kb_articles`, `kb_revisions`, `kb_fts`/`kb_search`, `ai_entity_policies`, and `ai_usage_ledger` with `KbRepo` & `AiRepo` implemented and integration-tested on both `SqliteStore` and `PostgresStore`.
+- **REST, Native SSE Streaming & Strict-CSP Tabler SSR UI (`crates/ferrum-server/`)**:
+  - Module-gated behind `[modules] knowledge_base = true` (`kb`) and `[modules] sovereign_ai = true` (`ai`).
+  - REST & SSE endpoints: `GET/POST /api/v1/kb`, `GET /api/v1/kb/deflect`, `GET/PATCH /api/v1/kb/{id}`, `POST /api/v1/ai/copilot`, `POST /api/v1/ai/copilot/stream` (native Axum SSE), `POST /api/v1/ai/workflows/generate`, `GET /api/v1/ai/finops`, and `GET /api/v1/ai/finops.csv`.
+  - Strict-CSP SSR pages & islands: `/kb` (Knowledge Base Explorer), `/admin/finops` (FinOps & Sovereign Governance dashboard with CSP-safe CSS budget bars), embedded AI Copilot panel on `/tickets/{id}`, "Generate with Sovereign AI" prompt box on `/workflows`, and live KB Deflection on `/portal`.
+  - Live Playwright screenshots (`docs/img/kb-explorer.png`, `docs/img/finops-dashboard.png`) and enriched `--seed-demo` dataset.
+
+### Changed
+- Configuration: added `[ai]` section and enabled `[modules] knowledge_base = true` and `sovereign_ai = true` in `deploy/config.example.toml` (also accepts `kb` and `ai` aliases; existing configs default both to `false` until opted in).
+
 ## [0.4.0] - 2026-12-04
 
 Implements the Dynamic Self-Service Forms, Pure-Rust Algorithmic DAG Approval Engine, Change Freeze/Risk Governance, and Project Stage-Gates milestone from [docs/ROADMAP.md](docs/ROADMAP.md).

@@ -6,7 +6,8 @@ use chrono::{Duration, Utc};
 use ferrum_cmdb::{AgentTelemetryPayload, CiStatus, CreateCiInput, Criticality, RelationKind};
 use ferrum_core::auth::hash_password;
 use ferrum_core::{AuthorizedContext, Entity, EntityPath, Permission, Role};
-use ferrum_db::{EntityRepo, UserRecord, UserRepo};
+use ferrum_db::{AiEntityPolicyRecord, AiRepo, AiUsageRecord, EntityRepo, UserRecord, UserRepo};
+use ferrum_kb::{CreateKbArticleInput, KbVisibility};
 use ferrum_tickets::{CreateTicketInput, Impact, TicketKind, Urgency};
 use ferrum_workflows::{
     CreateFormInput, CreateFreezeWindowInput, CreateProjectInput, FormQuestion, FreezeEnforcement,
@@ -78,6 +79,10 @@ pub async fn seed_demo(state: &AppState) -> Result<(), Box<dyn std::error::Error
             Permission::CmdbRead,
             Permission::CmdbWrite,
             Permission::WorkflowRead,
+            Permission::KbRead,
+            Permission::KbWrite,
+            Permission::KbReadInternal,
+            Permission::AiUse,
         ]),
     };
     let req_role = Role {
@@ -87,6 +92,8 @@ pub async fn seed_demo(state: &AppState) -> Result<(), Box<dyn std::error::Error
             Permission::TicketRead,
             Permission::TicketWrite,
             Permission::WorkflowRead,
+            Permission::KbRead,
+            Permission::AiUse,
         ]),
     };
 
@@ -554,6 +561,175 @@ pub async fn seed_demo(state: &AppState) -> Result<(), Box<dyn std::error::Error
                 }),
             )
             .await?;
+    }
+
+    // Seed v0.5.0 Knowledge Base (2 Public + 2 Internal articles), Entity AI Policies
+    // (Sovereign Lock on /root/corp/fr/), and sample FinOps usage records.
+    state
+        .kb
+        .create_article(
+            &admin_ctx,
+            CreateKbArticleInput {
+                entity_id: fr.id,
+                slug: "wireguard-vpn-troubleshooting".into(),
+                title: "WireGuard VPN Latency & Tunnel Troubleshooting".into(),
+                body_md: "## Quick Self-Service Checks\n1. Verify UDP port 51820 is reachable from your local network.\n2. Toggle the WireGuard client interface off and back on to refresh session keys.\n3. Run `wg show` to confirm the latest handshake is under 2 minutes and MTU is set to 1420.".into(),
+                tags: vec!["vpn".into(), "wireguard".into(), "network".into(), "paris".into()],
+                visibility: KbVisibility::Public,
+            },
+        )
+        .await?;
+
+    state
+        .kb
+        .create_article(
+            &admin_ctx,
+            CreateKbArticleInput {
+                entity_id: fr.id,
+                slug: "oidc-mfa-password-reset".into(),
+                title: "Password Reset & Hardware MFA Enrollment".into(),
+                body_md: "## Self-Service Account Recovery\n1. Visit the corporate SSO portal and select **Reset Password**.\n2. Register a backup FIDO2 security key or TOTP authenticator app.\n3. Contact the IT Service Desk only if all MFA factors are lost.".into(),
+                tags: vec!["sso".into(), "mfa".into(), "password".into(), "identity".into()],
+                visibility: KbVisibility::Public,
+            },
+        )
+        .await?;
+
+    state
+        .kb
+        .create_article(
+            &admin_ctx,
+            CreateKbArticleInput {
+                entity_id: fr.id,
+                slug: "bgp-peering-edge-runbook".into(),
+                title: "Internal Runbook: Paris Edge BGP Peering Flap Remediation".into(),
+                body_md: "## Technician-Only Procedure\n1. Connect to `par-edge-02` via out-of-band management.\n2. Inspect `show bgp ipv4 unicast summary` for upstream ISP session resets.\n3. Shift WireGuard egress traffic to backup peer `par-edge-01` and log the incident in the CAB timeline.".into(),
+                tags: vec!["bgp".into(), "runbook".into(), "vpn".into(), "edge".into()],
+                visibility: KbVisibility::Internal,
+            },
+        )
+        .await?;
+
+    state
+        .kb
+        .create_article(
+            &admin_ctx,
+            CreateKbArticleInput {
+                entity_id: de.id,
+                slug: "postgres-16-replica-failover".into(),
+                title: "Internal Runbook: PostgreSQL 16 Streaming Replica Upgrade & Failover".into(),
+                body_md: "## DBA Procedure\n1. Verify replication lag (`pg_stat_replication`) is under 10 MB.\n2. Drain read-only traffic before promoting the Berlin standby node.\n3. Confirm SHA-256 audit hash-chain continuity via `/api/v1/audit/verify` after switchover.".into(),
+                tags: vec!["postgres".into(), "database".into(), "failover".into(), "berlin".into()],
+                visibility: KbVisibility::Internal,
+            },
+        )
+        .await?;
+
+    state
+        .db
+        .upsert_ai_policy(&AiEntityPolicyRecord {
+            entity_path: fr.path.as_str().to_string(),
+            sovereign_only: true,
+            monthly_budget_usd: 50.0,
+            monthly_token_limit: 500_000,
+            updated_at: now,
+        })
+        .await?;
+    state
+        .db
+        .upsert_ai_policy(&AiEntityPolicyRecord {
+            entity_path: de.path.as_str().to_string(),
+            sovereign_only: false,
+            monthly_budget_usd: 100.0,
+            monthly_token_limit: 1_000_000,
+            updated_at: now,
+        })
+        .await?;
+
+    let sample_usage = [
+        AiUsageRecord {
+            id: Uuid::new_v4(),
+            entity_path: fr.path.as_str().to_string(),
+            user_id: tech_fr.id,
+            action: "summarize_ticket".into(),
+            provider: "ollama".into(),
+            model: "llama3.2:3b".into(),
+            prompt_tokens: 420,
+            completion_tokens: 185,
+            estimated_cost_usd: 0.0,
+            cache_hit: false,
+            sovereign_local: true,
+            redacted_secrets: 1,
+            latency_ms: 42,
+            created_at: now - Duration::hours(3),
+        },
+        AiUsageRecord {
+            id: Uuid::new_v4(),
+            entity_path: fr.path.as_str().to_string(),
+            user_id: tech_fr.id,
+            action: "draft_reply".into(),
+            provider: "ollama".into(),
+            model: "llama3.2:3b".into(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            estimated_cost_usd: 0.0,
+            cache_hit: true,
+            sovereign_local: true,
+            redacted_secrets: 0,
+            latency_ms: 2,
+            created_at: now - Duration::hours(2),
+        },
+        AiUsageRecord {
+            id: Uuid::new_v4(),
+            entity_path: fr.path.as_str().to_string(),
+            user_id: admin.id,
+            action: "generate_workflow_dag".into(),
+            provider: "local_deterministic".into(),
+            model: "llama3.2:3b".into(),
+            prompt_tokens: 160,
+            completion_tokens: 210,
+            estimated_cost_usd: 0.0,
+            cache_hit: false,
+            sovereign_local: true,
+            redacted_secrets: 0,
+            latency_ms: 11,
+            created_at: now - Duration::hours(1),
+        },
+        AiUsageRecord {
+            id: Uuid::new_v4(),
+            entity_path: de.path.as_str().to_string(),
+            user_id: tech_de.id,
+            action: "auto_triage".into(),
+            provider: "cloud_openai_compat".into(),
+            model: "gpt-4o-mini".into(),
+            prompt_tokens: 1840,
+            completion_tokens: 640,
+            estimated_cost_usd: 18.42,
+            cache_hit: false,
+            sovereign_local: false,
+            redacted_secrets: 2,
+            latency_ms: 318,
+            created_at: now - Duration::minutes(35),
+        },
+        AiUsageRecord {
+            id: Uuid::new_v4(),
+            entity_path: de.path.as_str().to_string(),
+            user_id: tech_de.id,
+            action: "generate_kb_draft".into(),
+            provider: "cloud_openai_compat".into(),
+            model: "gpt-4o-mini".into(),
+            prompt_tokens: 2450,
+            completion_tokens: 1120,
+            estimated_cost_usd: 24.80,
+            cache_hit: false,
+            sovereign_local: false,
+            redacted_secrets: 1,
+            latency_ms: 410,
+            created_at: now - Duration::minutes(12),
+        },
+    ];
+    for rec in &sample_usage {
+        state.db.record_ai_usage(rec).await?;
     }
 
     Ok(())

@@ -9,9 +9,11 @@
 
 ## Highlights
 
-- **100% Greenfield**: Zero legacy SQL or PHP debt; clean Cargo workspace (`ferrum-core`, `ferrum-blobs`, `ferrum-mail`, `ferrum-db`, `ferrum-tickets`, `ferrum-cmdb`, `ferrum-workflows`, `ferrum-webhooks`, `ferrum-server`).
+- **100% Greenfield**: Zero legacy SQL or PHP debt; clean Cargo workspace (`ferrum-core`, `ferrum-blobs`, `ferrum-mail`, `ferrum-db`, `ferrum-tickets`, `ferrum-cmdb`, `ferrum-workflows`, `ferrum-kb`, `ferrum-ai`, `ferrum-webhooks`, `ferrum-server`).
 - **PostgreSQL + SQLite**: Run a single self-contained binary with embedded migrations on SQLite for instant evaluation/edge deployments, or PostgreSQL 16+ for production.
-- **Hierarchical Entities & Type-Safe RBAC**: Materialized paths (`/root/corp/fr/`), granular permissions (`ticket:read`, `ticket:write`, `ticket:assign`, `ticket:read_private`, `change:approve`, `entity:admin`, `audit:read`, `webhook:manage`, `cmdb:read`, `cmdb:write`, `cmdb:reconcile`, `workflow:read`, `workflow:manage`, `project:manage`) enforced at the type boundary via `AuthorizedContext`.
+- **Hierarchical Entities & Type-Safe RBAC**: Materialized paths (`/root/corp/fr/`), granular permissions (`ticket:read`, `ticket:write`, `ticket:assign`, `ticket:read_private`, `change:approve`, `entity:admin`, `audit:read`, `webhook:manage`, `cmdb:read`, `cmdb:write`, `cmdb:reconcile`, `workflow:read`, `workflow:manage`, `project:manage`, `kb:read`, `kb:write`, `kb:read_internal`, `ai:use`, `ai:finops_read`) enforced at the type boundary via `AuthorizedContext`.
+- **Knowledge Base & Self-Service Deflection (`ferrum-kb`)**: Versioned `Public` & `Internal` Markdown articles with revision history, mandatory `SecretGuard` public-leak shield, local zero-egress text extraction, and ACL-first native FTS deflection (`SQLite FTS5` / `PostgreSQL tsvector` + GIN) wired directly into `/portal`.
+- **Native Sovereign Hybrid AI Copilot & FinOps (`ferrum-ai`)**: Zero-sidecar AI module gated via `[modules] sovereign_ai = true` with local Ollama/vLLM + HTTPS-enforced cloud OpenAI-compatible support, per-entity **Sovereign Lock** circuit breaker (strict fail-closed, zero cloud failover), **ACL-Before-LLM** hybrid BM25 + pure-Rust cosine vector RAG with Reciprocal Rank Fusion (standard PostgreSQL 16 compatible, optional `pgvector` upgrade path), ACL-scoped LRU+TTL prompt cache, FinOps monthly caps (80% warn / 100% block) + OWASP-safe CSV export, native Axum SSE streaming (`/api/v1/ai/copilot/stream`), and AI Workflow DAG Designer (`/workflows`).
 - **Dynamic Forms, DAG Workflow Engine & Project Stage-Gates (`ferrum-workflows`)**: Pure-Rust Kahn-validated DAG engine with zero-`eval` typed expression AST (`==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, `in`, `contains`), deterministic dry-run simulator & interactive SVG visual designer (`/workflows`, built purely via `document.createElementNS` under strict CSP), N-of-M parallel quorum with anti-self-approval & SLA escalation, entity-scoped Change Freeze Windows & deterministic CMDB-aware Change Risk Scorer (`0–100`), HITL-gated outbound n8n webhooks, Self-Service Dynamic Forms (`/forms`), and Project Stage-Gate Governance (`/projects`).
 - **Unified CMDB & Business-Service Impact Graph (`ferrum-cmdb`)**: Schema-validated typed CIs (`server`, `workstation`, `network_device`, `business_service`, `application`, `certificate`, `license`), cycle-safe BFS blast-radius analysis (`0–100` impact score), HMAC-SHA256 `glpi-agent-rs` telemetry ingestion (`POST /api/v1/cmdb/ingest`), read-only SSRF-guarded Dynatrace Entities API v2 adapter, and zero-blind-delete HITL Drift / Shadow IT reconciliation sealed in the SHA-256 audit chain.
 - **ITIL Core**: Incidents, Requests, and Changes with explicit state transitions, ITIL Impact x Urgency priority matrix, deterministic business-hours SLA engine (TTO/TTR + pause-on-Pending), and strictly isolated public/private followups.
@@ -51,6 +53,12 @@ Captured from a live `ferrum-itsm --seed-demo` instance:
 
 ### Self-Service Dynamic Form Catalog (`/forms`)
 ![Self-Service Dynamic Form Catalog](docs/img/forms-portal.png)
+
+### Knowledge Base Explorer (`/kb`)
+![Knowledge Base Explorer](docs/img/kb-explorer.png)
+
+### AI FinOps & Sovereign Governance Dashboard (`/admin/finops`)
+![AI FinOps & Sovereign Governance Dashboard](docs/img/finops-dashboard.png)
 
 ## 1-Binary Quickstart
 

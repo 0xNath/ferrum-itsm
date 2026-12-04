@@ -1,0 +1,22 @@
+[package]
+name = "ferrum-kb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+ferrum-blobs = { path = "../ferrum-blobs" }
+ferrum-core = { path = "../ferrum-core" }
+ferrum-db = { path = "../ferrum-db" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
