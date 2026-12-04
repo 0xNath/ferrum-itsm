@@ -33,6 +33,12 @@ pub struct AppConfig {
     #[serde(default)]
     pub security: SecurityConfig,
     #[serde(default)]
+    pub storage: StorageConfig,
+    #[serde(default)]
+    pub secret_guard: SecretGuardConfig,
+    #[serde(default)]
+    pub mail: MailConfig,
+    #[serde(default)]
     pub webhooks: Vec<WebhookTargetConfig>,
 }
 
@@ -191,6 +197,118 @@ pub struct WebhookTargetConfig {
     pub max_retries: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageConfig {
+    /// "local" (default) or "s3"
+    #[serde(default = "default_storage_backend")]
+    pub backend: String,
+    #[serde(default = "default_storage_path")]
+    pub local_path: String,
+    #[serde(default = "default_max_upload_bytes")]
+    pub max_upload_bytes: usize,
+    #[serde(default)]
+    pub s3: Option<S3StorageConfig>,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            backend: default_storage_backend(),
+            local_path: default_storage_path(),
+            max_upload_bytes: default_max_upload_bytes(),
+            s3: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct S3StorageConfig {
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    #[serde(default)]
+    pub prefix: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecretGuardConfig {
+    /// Global default policy: "off" | "warn" | "redact" | "block"
+    #[serde(default = "default_secret_guard_policy")]
+    pub policy: String,
+    /// Optional per-entity policy overrides keyed by entity path (e.g. "/root/corp/fr/" = "block").
+    #[serde(default)]
+    pub entity_policies: std::collections::HashMap<String, String>,
+}
+
+impl Default for SecretGuardConfig {
+    fn default() -> Self {
+        Self {
+            policy: default_secret_guard_policy(),
+            entity_policies: std::collections::HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MailConfig {
+    #[serde(default)]
+    pub smtp: Option<SmtpMailConfig>,
+    #[serde(default)]
+    pub ingest: Option<MailIngestConfig>,
+    #[serde(default)]
+    pub imap: Option<ImapMailConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmtpMailConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    pub host: String,
+    #[serde(default = "default_smtp_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    pub from: String,
+    #[serde(default = "default_mail_domain")]
+    pub message_id_domain: String,
+    #[serde(default)]
+    pub implicit_tls: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MailIngestConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    pub secret: String,
+    #[serde(default = "default_entity_path")]
+    pub default_entity_path: String,
+    #[serde(default = "default_ingest_skew")]
+    pub max_skew_secs: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImapMailConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    pub host: String,
+    #[serde(default = "default_imap_port")]
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    #[serde(default = "default_imap_mailbox")]
+    pub mailbox: String,
+    #[serde(default = "default_imap_poll")]
+    pub poll_interval_secs: u64,
+    #[serde(default = "default_true")]
+    pub require_tls: bool,
+    #[serde(default = "default_entity_path")]
+    pub default_entity_path: String,
+}
+
 impl AppConfig {
     pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
         let mut cfg = if let Some(p) = path {
@@ -214,6 +332,14 @@ impl AppConfig {
         }
         if let Ok(secure) = std::env::var("FERRUM_COOKIE_SECURE") {
             cfg.server.cookie_secure = matches!(secure.as_str(), "1" | "true" | "yes");
+        }
+        if let Ok(path) = std::env::var("FERRUM_STORAGE_PATH") {
+            cfg.storage.local_path = path;
+        }
+        if let Ok(secret) = std::env::var("FERRUM_MAIL_INGEST_SECRET")
+            && let Some(ingest) = cfg.mail.ingest.as_mut()
+        {
+            ingest.secret = secret;
         }
 
         cfg.validate()?;
@@ -250,6 +376,93 @@ impl AppConfig {
         if let Some(ldap) = &self.auth.ldap {
             ldap.validate()
                 .map_err(|e| ConfigError::Validation(e.to_string()))?;
+        }
+
+        // Storage validation
+        if !matches!(self.storage.backend.as_str(), "local" | "s3") {
+            return Err(ConfigError::Validation(format!(
+                "unsupported storage.backend '{}'",
+                self.storage.backend
+            )));
+        }
+        if self.storage.max_upload_bytes == 0 {
+            return Err(ConfigError::Validation(
+                "storage.max_upload_bytes must be > 0".into(),
+            ));
+        }
+        if self.storage.backend == "s3" {
+            let s3 = self.storage.s3.as_ref().ok_or_else(|| {
+                ConfigError::Validation(
+                    "storage.s3 section is required when storage.backend = \"s3\"".into(),
+                )
+            })?;
+            if !(s3.endpoint.starts_with("http://") || s3.endpoint.starts_with("https://")) {
+                return Err(ConfigError::Validation(
+                    "storage.s3.endpoint must start with http:// or https://".into(),
+                ));
+            }
+            if s3.region.trim().is_empty()
+                || s3.bucket.trim().is_empty()
+                || s3.access_key_id.trim().is_empty()
+                || s3.secret_access_key.trim().is_empty()
+            {
+                return Err(ConfigError::Validation(
+                    "storage.s3 region, bucket, access_key_id, and secret_access_key must be set"
+                        .into(),
+                ));
+            }
+        }
+
+        // SecretGuard policy validation
+        let valid_policy = |p: &str| matches!(p, "off" | "warn" | "redact" | "block");
+        if !valid_policy(self.secret_guard.policy.as_str()) {
+            return Err(ConfigError::Validation(format!(
+                "invalid secret_guard.policy '{}'; expected off|warn|redact|block",
+                self.secret_guard.policy
+            )));
+        }
+        for (entity_path, pol) in &self.secret_guard.entity_policies {
+            if !valid_policy(pol.as_str()) {
+                return Err(ConfigError::Validation(format!(
+                    "invalid secret_guard.entity_policies['{entity_path}'] = '{pol}'"
+                )));
+            }
+        }
+
+        // Mail validation
+        if let Some(smtp) = &self.mail.smtp
+            && smtp.enabled
+            && (smtp.host.trim().is_empty() || smtp.port == 0 || !smtp.from.contains('@'))
+        {
+            return Err(ConfigError::Validation(
+                "mail.smtp requires non-empty host, port > 0, and valid from address".into(),
+            ));
+        }
+        if let Some(ingest) = &self.mail.ingest
+            && ingest.enabled
+            && ingest.secret.len() < 16
+        {
+            return Err(ConfigError::Validation(
+                "mail.ingest.secret must be at least 16 characters".into(),
+            ));
+        }
+        if let Some(imap) = &self.mail.imap
+            && imap.enabled
+        {
+            if !imap.require_tls {
+                return Err(ConfigError::Validation(
+                    "mail.imap.require_tls must be true (plaintext IMAP is forbidden)".into(),
+                ));
+            }
+            if imap.host.trim().is_empty()
+                || imap.port == 0
+                || imap.username.trim().is_empty()
+                || imap.password.is_empty()
+            {
+                return Err(ConfigError::Validation(
+                    "mail.imap requires non-empty host, port > 0, username, and password".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -293,4 +506,48 @@ fn default_session_secret() -> String {
 
 fn default_max_retries() -> u32 {
     3
+}
+
+fn default_storage_backend() -> String {
+    "local".to_string()
+}
+
+fn default_storage_path() -> String {
+    "./data/blobs".to_string()
+}
+
+fn default_max_upload_bytes() -> usize {
+    10 * 1024 * 1024
+}
+
+fn default_secret_guard_policy() -> String {
+    "redact".to_string()
+}
+
+fn default_smtp_port() -> u16 {
+    587
+}
+
+fn default_mail_domain() -> String {
+    "ferrum.local".to_string()
+}
+
+fn default_entity_path() -> String {
+    "/root/".to_string()
+}
+
+fn default_ingest_skew() -> i64 {
+    300
+}
+
+fn default_imap_port() -> u16 {
+    993
+}
+
+fn default_imap_mailbox() -> String {
+    "INBOX".to_string()
+}
+
+fn default_imap_poll() -> u64 {
+    60
 }

@@ -159,3 +159,10 @@ async fn postgres_oidc_jit_upsert_and_role_resync() {
         common::oidc_scenario(&db).await;
     }
 }
+
+#[tokio::test]
+async fn postgres_attachments_and_mail_lookups() {
+    if let Some(db) = pg_db("postgres attachments").await {
+        common::attachments_scenario(&db).await;
+    }
+}

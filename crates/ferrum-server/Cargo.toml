@@ -17,8 +17,10 @@ async-trait.workspace = true
 axum.workspace = true
 chrono.workspace = true
 clap.workspace = true
+ferrum-blobs = { path = "../ferrum-blobs" }
 ferrum-core = { path = "../ferrum-core" }
 ferrum-db = { path = "../ferrum-db" }
+ferrum-mail = { path = "../ferrum-mail" }
 ferrum-tickets = { path = "../ferrum-tickets" }
 ferrum-webhooks = { path = "../ferrum-webhooks" }
 futures-util.workspace = true
@@ -34,4 +36,5 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio-tungstenite.workspace = true

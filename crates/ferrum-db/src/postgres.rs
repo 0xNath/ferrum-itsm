@@ -9,10 +9,11 @@ use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use uuid::Uuid;
 
 use crate::repo::{
-    AuditRepo, DbError, EntityRepo, FollowupRecord, NewAuditEntry, OidcAssignmentInput,
-    OidcUpsertOutcome, OidcUserUpsert, QuickView, SSO_PASSWORD_MARKER, TERMINAL_STATUSES,
-    TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo, parse_permissions_json,
-    sanitize_username, search_tokens, serialize_permissions_json,
+    AttachmentRecord, AttachmentRepo, AuditRepo, DbError, EntityRepo, FollowupRecord,
+    NewAuditEntry, OidcAssignmentInput, OidcUpsertOutcome, OidcUserUpsert, QuickView,
+    SSO_PASSWORD_MARKER, TERMINAL_STATUSES, TicketRecord, TicketRepo, TicketSearchFilter,
+    UserRecord, UserRepo, parse_permissions_json, sanitize_username, search_tokens,
+    serialize_permissions_json,
 };
 
 static POSTGRES_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/postgres");
@@ -294,6 +295,17 @@ impl UserRepo for PostgresStore {
         row.map(row_to_user).transpose()
     }
 
+    async fn get_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, username, display_name, email, password_hash, active, created_at
+             FROM users WHERE lower(email) = lower($1)",
+        )
+        .bind(email)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_user).transpose()
+    }
+
     async fn list_users(&self) -> Result<Vec<UserRecord>, DbError> {
         let rows = sqlx::query(
             "SELECT id, username, display_name, email, password_hash, active, created_at
@@ -527,6 +539,14 @@ impl TicketRepo for PostgresStore {
         row.map(row_to_ticket).transpose()
     }
 
+    async fn get_ticket_by_number(&self, number: i64) -> Result<Option<TicketRecord>, DbError> {
+        let row = sqlx::query("SELECT * FROM tickets WHERE number = $1")
+            .bind(number)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(row_to_ticket).transpose()
+    }
+
     async fn list_tickets(&self) -> Result<Vec<TicketRecord>, DbError> {
         let rows = sqlx::query("SELECT * FROM tickets ORDER BY number DESC")
             .fetch_all(&self.pool)
@@ -724,4 +744,73 @@ impl AuditRepo for PostgresStore {
             })
             .collect()
     }
+}
+
+#[async_trait]
+impl AttachmentRepo for PostgresStore {
+    async fn create_attachment(&self, att: &AttachmentRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO attachments (
+                id, ticket_id, entity_id, uploaded_by, filename, content_type,
+                size_bytes, sha256, is_private, redacted_count, created_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        )
+        .bind(att.id)
+        .bind(att.ticket_id)
+        .bind(att.entity_id)
+        .bind(att.uploaded_by)
+        .bind(&att.filename)
+        .bind(&att.content_type)
+        .bind(att.size_bytes)
+        .bind(&att.sha256)
+        .bind(att.is_private)
+        .bind(att.redacted_count)
+        .bind(att.created_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_attachment(&self, id: Uuid) -> Result<Option<AttachmentRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, ticket_id, entity_id, uploaded_by, filename, content_type,
+                    size_bytes, sha256, is_private, redacted_count, created_at
+             FROM attachments WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_attachment).transpose()
+    }
+
+    async fn list_attachments_for_ticket(
+        &self,
+        ticket_id: Uuid,
+    ) -> Result<Vec<AttachmentRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, ticket_id, entity_id, uploaded_by, filename, content_type,
+                    size_bytes, sha256, is_private, redacted_count, created_at
+             FROM attachments WHERE ticket_id = $1 ORDER BY created_at ASC",
+        )
+        .bind(ticket_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_attachment).collect()
+    }
+}
+
+fn row_to_attachment(r: sqlx::postgres::PgRow) -> Result<AttachmentRecord, DbError> {
+    Ok(AttachmentRecord {
+        id: r.try_get("id")?,
+        ticket_id: r.try_get("ticket_id")?,
+        entity_id: r.try_get("entity_id")?,
+        uploaded_by: r.try_get("uploaded_by")?,
+        filename: r.try_get("filename")?,
+        content_type: r.try_get("content_type")?,
+        size_bytes: r.try_get("size_bytes")?,
+        sha256: r.try_get("sha256")?,
+        is_private: r.try_get("is_private")?,
+        redacted_count: r.try_get("redacted_count")?,
+        created_at: r.try_get("created_at")?,
+    })
 }

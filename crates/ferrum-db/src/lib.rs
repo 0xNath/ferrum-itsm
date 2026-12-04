@@ -13,9 +13,9 @@ use uuid::Uuid;
 
 pub use postgres::PostgresStore;
 pub use repo::{
-    AuditRepo, DbError, EntityRepo, EntityScope, FollowupRecord, NewAuditEntry,
-    OidcAssignmentInput, OidcUpsertOutcome, OidcUserUpsert, QuickView, TicketRecord, TicketRepo,
-    TicketSearchFilter, UserRecord, UserRepo, search_tokens,
+    AttachmentRecord, AttachmentRepo, AuditRepo, DbError, EntityRepo, EntityScope, FollowupRecord,
+    NewAuditEntry, OidcAssignmentInput, OidcUpsertOutcome, OidcUserUpsert, QuickView, TicketRecord,
+    TicketRepo, TicketSearchFilter, UserRecord, UserRepo, search_tokens,
 };
 pub use sqlite::SqliteStore;
 
@@ -111,6 +111,13 @@ impl UserRepo for Database {
         }
     }
 
+    async fn get_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_user_by_email(email).await,
+            Self::Postgres(p) => p.get_user_by_email(email).await,
+        }
+    }
+
     async fn list_users(&self) -> Result<Vec<UserRecord>, DbError> {
         match self {
             Self::Sqlite(s) => s.list_users().await,
@@ -176,6 +183,13 @@ impl TicketRepo for Database {
         }
     }
 
+    async fn get_ticket_by_number(&self, number: i64) -> Result<Option<TicketRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_ticket_by_number(number).await,
+            Self::Postgres(p) => p.get_ticket_by_number(number).await,
+        }
+    }
+
     async fn list_tickets(&self) -> Result<Vec<TicketRecord>, DbError> {
         match self {
             Self::Sqlite(s) => s.list_tickets().await,
@@ -211,6 +225,33 @@ impl TicketRepo for Database {
         match self {
             Self::Sqlite(s) => s.search_tickets(filter).await,
             Self::Postgres(p) => p.search_tickets(filter).await,
+        }
+    }
+}
+
+#[async_trait]
+impl AttachmentRepo for Database {
+    async fn create_attachment(&self, att: &AttachmentRecord) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.create_attachment(att).await,
+            Self::Postgres(p) => p.create_attachment(att).await,
+        }
+    }
+
+    async fn get_attachment(&self, id: Uuid) -> Result<Option<AttachmentRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_attachment(id).await,
+            Self::Postgres(p) => p.get_attachment(id).await,
+        }
+    }
+
+    async fn list_attachments_for_ticket(
+        &self,
+        ticket_id: Uuid,
+    ) -> Result<Vec<AttachmentRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_attachments_for_ticket(ticket_id).await,
+            Self::Postgres(p) => p.list_attachments_for_ticket(ticket_id).await,
         }
     }
 }

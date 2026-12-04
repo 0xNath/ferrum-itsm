@@ -11,7 +11,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use chrono::Utc;
 use ferrum_core::auth::verify_password;
 use ferrum_core::{AuditEntry, AuthorizedContext, Entity, HashChain, Permission};
-use ferrum_db::{AuditRepo, EntityRepo, UserRepo};
+use ferrum_db::{AttachmentRecord, AttachmentRepo, AuditRepo, EntityRepo, UserRepo};
 use ferrum_tickets::{
     CreateTicketInput, Followup, Impact, Priority, QuickView, SlaStatus, Ticket, TicketError,
     TicketKind, TicketSearchRequest, TicketStatus, Urgency,
@@ -74,6 +74,8 @@ pub async fn metrics(State(state): State<AppState>) -> Response {
     let reqs = state.http_requests_total.load(Ordering::Relaxed);
     let ws = state.ws_connections_active.load(Ordering::Relaxed);
     let draining = if state.is_draining() { 1 } else { 0 };
+    let ooo_ignored = state.mail_auto_replies_ignored.load(Ordering::Relaxed);
+    let sg_redactions = state.secret_guard_redactions_total.load(Ordering::Relaxed);
     let body = format!(
         "# HELP ferrum_http_requests_total Total HTTP requests served.\n\
          # TYPE ferrum_http_requests_total counter\n\
@@ -84,6 +86,12 @@ pub async fn metrics(State(state): State<AppState>) -> Response {
          # HELP ferrum_draining Whether the server is draining (1) or ready (0).\n\
          # TYPE ferrum_draining gauge\n\
          ferrum_draining {draining}\n\
+         # HELP ferrum_mail_auto_replies_ignored_total Inbound OOO/auto-reply emails ignored.\n\
+         # TYPE ferrum_mail_auto_replies_ignored_total counter\n\
+         ferrum_mail_auto_replies_ignored_total {ooo_ignored}\n\
+         # HELP ferrum_secret_guard_redactions_total Sensitive items redacted by SecretGuard.\n\
+         # TYPE ferrum_secret_guard_redactions_total counter\n\
+         ferrum_secret_guard_redactions_total {sg_redactions}\n\
          # HELP ferrum_build_info Build metadata.\n\
          # TYPE ferrum_build_info gauge\n\
          ferrum_build_info{{version=\"{}\",db=\"{}\"}} 1\n",
@@ -182,6 +190,7 @@ struct PortalTicketTemplate {
     ticket: Ticket,
     card: PortalCardView,
     followups: Vec<Followup>,
+    attachments: Vec<AttachmentRecord>,
 }
 
 #[derive(Template)]
@@ -191,6 +200,7 @@ struct TicketDetailTemplate {
     tto_sla: String,
     ttr_sla: String,
     followups: Vec<Followup>,
+    attachments: Vec<AttachmentRecord>,
     can_read_private: bool,
 }
 
@@ -534,16 +544,35 @@ pub async fn portal_create(
         Some(k @ (TicketKind::Incident | TicketKind::Request)) => k,
         _ => TicketKind::Incident,
     };
+    let entity_path = state
+        .db
+        .get_entity(form.entity_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|e| e.path.as_str().to_string())
+        .unwrap_or_else(|| "/root/".to_string());
+    let title = match state.scan_text(&entity_path, &form.title) {
+        Ok((t, _)) => t,
+        Err(msg) => return render_portal(&state, ctx, msg, StatusCode::UNPROCESSABLE_ENTITY).await,
+    };
+    let description = match state.scan_text(&entity_path, &form.description) {
+        Ok((d, _)) => d,
+        Err(msg) => return render_portal(&state, ctx, msg, StatusCode::UNPROCESSABLE_ENTITY).await,
+    };
     let input = CreateTicketInput {
         entity_id: form.entity_id,
         kind,
         impact: Impact::Medium,
         urgency: Urgency::parse(&form.urgency).unwrap_or(Urgency::Medium),
-        title: form.title,
-        description: form.description,
+        title,
+        description,
     };
     match state.tickets.create_ticket(&ctx, input).await {
-        Ok(t) => Redirect::to(&format!("/portal/tickets/{}", t.id)).into_response(),
+        Ok(t) => {
+            state.notify_ticket_created(&t).await;
+            Redirect::to(&format!("/portal/tickets/{}", t.id)).into_response()
+        }
         Err(TicketError::Validation(msg)) => {
             render_portal(&state, ctx, msg, StatusCode::BAD_REQUEST).await
         }
@@ -594,12 +623,21 @@ pub async fn portal_ticket_page(
         Ok(f) => f.into_iter().filter(|f| !f.is_private).collect(),
         Err(err) => return ticket_err_response(err),
     };
+    let attachments: Vec<AttachmentRecord> = state
+        .db
+        .list_attachments_for_ticket(id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| !a.is_private)
+        .collect();
     render_template(&PortalTicketTemplate {
         show_console: is_technician(&ctx),
         username: ctx.display_name.clone(),
         card: portal_card(&state, &ticket),
         ticket,
         followups,
+        attachments,
     })
 }
 
@@ -617,11 +655,19 @@ pub async fn portal_reply(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
-    if let Err(resp) = portal_ticket_for(&state, &ctx, id).await {
-        return resp;
-    }
-    match state.tickets.add_followup(&ctx, id, form.body, false).await {
-        Ok(_) => Redirect::to(&format!("/portal/tickets/{id}")).into_response(),
+    let ticket = match portal_ticket_for(&state, &ctx, id).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+    let body = match state.scan_text(ticket.entity_path.as_str(), &form.body) {
+        Ok((b, _)) => b,
+        Err(msg) => return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response(),
+    };
+    match state.tickets.add_followup(&ctx, id, body, false).await {
+        Ok(f) => {
+            state.notify_public_followup(&ticket, &f).await;
+            Redirect::to(&format!("/portal/tickets/{id}")).into_response()
+        }
         Err(err) => ticket_err_response(err),
     }
 }
@@ -644,16 +690,35 @@ pub async fn tickets_create_form(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    let entity_path = state
+        .db
+        .get_entity(form.entity_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|e| e.path.as_str().to_string())
+        .unwrap_or_else(|| "/root/".to_string());
+    let title = match state.scan_text(&entity_path, &form.title) {
+        Ok((t, _)) => t,
+        Err(msg) => return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response(),
+    };
+    let description = match state.scan_text(&entity_path, &form.description) {
+        Ok((d, _)) => d,
+        Err(msg) => return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response(),
+    };
     let input = CreateTicketInput {
         entity_id: form.entity_id,
         kind: TicketKind::parse(&form.kind).unwrap_or(TicketKind::Incident),
         impact: Impact::parse(&form.impact).unwrap_or(Impact::Medium),
         urgency: Urgency::parse(&form.urgency).unwrap_or(Urgency::Medium),
-        title: form.title,
-        description: form.description,
+        title,
+        description,
     };
     match state.tickets.create_ticket(&ctx, input).await {
-        Ok(t) => Redirect::to(&format!("/tickets/{}", t.id)).into_response(),
+        Ok(t) => {
+            state.notify_ticket_created(&t).await;
+            Redirect::to(&format!("/tickets/{}", t.id)).into_response()
+        }
         Err(err) => ticket_err_response(err),
     }
 }
@@ -679,11 +744,20 @@ pub async fn ticket_detail_page(
     };
     let eval = state.tickets.sla_policy().evaluate(&ticket, Utc::now());
     let can_read_private = ctx.can(Permission::TicketReadPrivate, &ticket.entity_path);
+    let attachments: Vec<AttachmentRecord> = state
+        .db
+        .list_attachments_for_ticket(id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| !a.is_private || can_read_private)
+        .collect();
     render_template(&TicketDetailTemplate {
         ticket,
         tto_sla: eval.tto_status.as_str().to_string(),
         ttr_sla: eval.ttr_status.as_str().to_string(),
         followups,
+        attachments,
         can_read_private,
     })
 }
@@ -726,13 +800,22 @@ pub async fn ticket_followup_form(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    let ticket = match state.tickets.get_ticket(&ctx, id).await {
+        Ok(t) => t,
+        Err(err) => return ticket_err_response(err),
+    };
     let is_private = matches!(form.is_private.as_deref(), Some("true" | "on" | "1"));
-    match state
-        .tickets
-        .add_followup(&ctx, id, form.body, is_private)
-        .await
-    {
-        Ok(_) => Redirect::to(&format!("/tickets/{id}")).into_response(),
+    let body = match state.scan_text(ticket.entity_path.as_str(), &form.body) {
+        Ok((b, _)) => b,
+        Err(msg) => return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response(),
+    };
+    match state.tickets.add_followup(&ctx, id, body, is_private).await {
+        Ok(f) => {
+            if !is_private {
+                state.notify_public_followup(&ticket, &f).await;
+            }
+            Redirect::to(&format!("/tickets/{id}")).into_response()
+        }
         Err(err) => ticket_err_response(err),
     }
 }
@@ -823,16 +906,47 @@ pub async fn api_create_ticket(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    let entity_path = state
+        .db
+        .get_entity(req.entity_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|e| e.path.as_str().to_string())
+        .unwrap_or_else(|| "/root/".to_string());
+    let title = match state.scan_text(&entity_path, &req.title) {
+        Ok((t, _)) => t,
+        Err(msg) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": msg })),
+            )
+                .into_response();
+        }
+    };
+    let description = match state.scan_text(&entity_path, &req.description) {
+        Ok((d, _)) => d,
+        Err(msg) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": msg })),
+            )
+                .into_response();
+        }
+    };
     let input = CreateTicketInput {
         entity_id: req.entity_id,
         kind: req.kind,
         impact: req.impact,
         urgency: req.urgency,
-        title: req.title,
-        description: req.description,
+        title,
+        description,
     };
     match state.tickets.create_ticket(&ctx, input).await {
-        Ok(ticket) => (StatusCode::CREATED, Json(ticket)).into_response(),
+        Ok(ticket) => {
+            state.notify_ticket_created(&ticket).await;
+            (StatusCode::CREATED, Json(ticket)).into_response()
+        }
         Err(err) => ticket_err_response(err),
     }
 }
@@ -919,12 +1033,31 @@ pub async fn api_create_followup(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    let ticket = match state.tickets.get_ticket(&ctx, id).await {
+        Ok(t) => t,
+        Err(err) => return ticket_err_response(err),
+    };
+    let body = match state.scan_text(ticket.entity_path.as_str(), &req.body) {
+        Ok((b, _)) => b,
+        Err(msg) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": msg })),
+            )
+                .into_response();
+        }
+    };
     match state
         .tickets
-        .add_followup(&ctx, id, req.body, req.is_private)
+        .add_followup(&ctx, id, body, req.is_private)
         .await
     {
-        Ok(f) => (StatusCode::CREATED, Json(f)).into_response(),
+        Ok(f) => {
+            if !req.is_private {
+                state.notify_public_followup(&ticket, &f).await;
+            }
+            (StatusCode::CREATED, Json(f)).into_response()
+        }
         Err(err) => ticket_err_response(err),
     }
 }

@@ -3,6 +3,30 @@
 All notable changes to Ferrum ITSM will be documented in this file.
 Versioning follows Semantic Versioning (`0.x.y` during initial development; `1.0.0` reserved for production GA).
 
+## [0.2.0] - 2026-12-04
+
+Completes Milestone 2 of [docs/ROADMAP-v0.2.md](docs/ROADMAP-v0.2.md).
+
+### Added
+- **Pluggable `BlobStore` (`crates/ferrum-blobs/`)**:
+  - `LocalFsBlobStore` with SHA-256 content-addressed sharding (`<root>/<aa>/<bb>/<sha256>`), atomic temp-file write + rename, strict 64-hex digest validation (path-traversal impossible), and configurable `max_upload_bytes` (default 10 MiB).
+  - `S3BlobStore` with pure-Rust AWS Signature Version 4 (`AWS4-HMAC-SHA256`) signing for S3/MinIO in HA mode, validated in `--check`.
+- **Zero-Egress Pure-Rust `SecretGuard` (`crates/ferrum-blobs/`)**:
+  - Single-pass byte-offset scanner detecting and redacting IBANs (ISO 13616 mod-97 + check digits `02`–`98`), payment cards (IIN/BIN + length + Luhn, rejecting timestamps/SIRETs/ticket IDs), French NIR (including Corsican `2A`/`2B` departments), API tokens (`ghp_`, `glpat-`, `AKIA...`, etc.), PEM private keys, credentialed connection strings, and Bearer tokens.
+  - Global and per-entity policies (`off` | `warn` | `redact` | `block`) applied to tickets, followups, inbound/outbound emails, and text-based attachments (`text/*`, `.log`, `.json`, `.toml`, `.env`, `.eml`, `.csv`).
+- **Attachments (`0004_attachments.sql` for SQLite & PostgreSQL)**:
+  - `POST /tickets/{id}/attachments`, `POST /portal/tickets/{id}/attachments`, and `GET /attachments/{id}` (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, strict `AuthorizedContext` entity + private-attachment RBAC).
+  - Integrated into `/tickets/{id}` and `/portal/tickets/{id}` templates under strict CSP.
+- **Email Gateway (`crates/ferrum-mail/`)**:
+  - Outbound SMTP over TLS (`SmtpSender` + `MockMailSender`) with deterministic `Message-ID: <ticket-{id}@domain>`, `In-Reply-To`, `References`, and `[#{number}]` subject tags; private technician notes are never emailed to requesters.
+  - Pure-Rust RFC 5322 / MIME parser (`parse_email`) supporting multipart, RFC 2047 Q/B headers, and `In-Reply-To` / `References` / `[#number]` threading.
+  - Strict Out-of-Office / Auto-Reply anti-loop guard (`Auto-Submitted`, `X-Auto-Response-Suppress`, `Precedence`, empty `Return-Path: <>`, OOO subject patterns) with audit logging and Prometheus counter `ferrum_mail_auto_replies_ignored_total`.
+  - HMAC-SHA256 signed `POST /api/v1/mail/ingest` endpoint (`X-Ferrum-Signature` + `X-Ferrum-Timestamp`, 300s replay window) and configurable `ImapCollector` with TLS strictly enforced.
+- **Live Screenshots**: Real Playwright screenshots of the technician console, ticket detail (with timeline & SecretGuard-redacted attachments), self-service portal, and SHA-256 audit hash chain in `docs/img/`.
+
+### Changed
+- Configuration: added optional `[storage]`, `[storage.s3]`, `[secret_guard]`, `[mail.smtp]`, `[mail.ingest]`, and `[mail.imap]` sections (all default cleanly so existing configurations keep working). See `deploy/config.example.toml`.
+
 ## [0.2.0-rc.1] - 2026-12-04
 
 See [docs/ROADMAP-v0.2.md](docs/ROADMAP-v0.2.md) for the full v0.2 plan (milestone 2 follows in `0.2.0`).

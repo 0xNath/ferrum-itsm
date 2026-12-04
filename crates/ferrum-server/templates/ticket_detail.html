@@ -64,5 +64,42 @@
       <button class="btn btn-primary" type="submit">Post Followup</button>
     </form>
   </div>
+
+  <div class="card">
+    <h2 class="card-title">Attachments</h2>
+    {% if attachments.is_empty() %}
+    <p class="muted">No attachments yet.</p>
+    {% else %}
+    <ul>
+      {% for a in attachments %}
+      <li>
+        <a href="/attachments/{{ a.id }}">{{ a.filename }}</a>
+        <span class="muted">({{ a.size_bytes }} bytes, {{ a.content_type }})</span>
+        {% if a.is_private %}
+        <span class="badge badge-private">Private</span>
+        {% endif %}
+        {% if a.redacted_count > 0 %}
+        <span class="badge">SecretGuard redacted: {{ a.redacted_count }}</span>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    <form method="post" action="/tickets/{{ ticket.id }}/attachments" enctype="multipart/form-data">
+      <div class="form-group">
+        <label class="form-label" for="file">Upload File</label>
+        <input class="form-control" id="file" name="file" type="file" required>
+      </div>
+      {% if can_read_private %}
+      <div class="form-group">
+        <label>
+          <input type="checkbox" name="is_private" value="true">
+          Private internal attachment
+        </label>
+      </div>
+      {% endif %}
+      <button class="btn btn-primary" type="submit">Upload Attachment</button>
+    </form>
+  </div>
 </div>
 {% endblock %}

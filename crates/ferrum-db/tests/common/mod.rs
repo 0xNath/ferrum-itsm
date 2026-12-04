@@ -9,8 +9,9 @@ use std::collections::BTreeSet;
 use chrono::{Duration, Utc};
 use ferrum_core::{Entity, EntityPath, Permission, Role};
 use ferrum_db::{
-    Database, EntityRepo, EntityScope, FollowupRecord, OidcAssignmentInput, OidcUserUpsert,
-    QuickView, TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo,
+    AttachmentRecord, AttachmentRepo, Database, EntityRepo, EntityScope, FollowupRecord,
+    OidcAssignmentInput, OidcUserUpsert, QuickView, TicketRecord, TicketRepo, TicketSearchFilter,
+    UserRecord, UserRepo,
 };
 use uuid::Uuid;
 
@@ -382,4 +383,70 @@ pub async fn oidc_scenario(db: &Database) {
     assert!(other.created);
     assert_ne!(other.user.id, first.user.id);
     assert_ne!(other.user.username, first.user.username);
+}
+
+pub async fn attachments_scenario(db: &Database) {
+    let sfx = Uuid::new_v4().simple().to_string();
+    let e = entity(db, None, &format!("att{}", &sfx[..10])).await;
+    let u = user(db, &format!("attuser-{}", &sfx[..8])).await;
+    let t = ticket(
+        db,
+        &e,
+        &u,
+        "Attachment test",
+        "Incident",
+        "New",
+        "Medium",
+        None,
+    )
+    .await;
+
+    // Lookup by number and email (used by mail threading).
+    let by_num = db.get_ticket_by_number(t.number).await.unwrap().unwrap();
+    assert_eq!(by_num.id, t.id);
+    let by_email = db
+        .get_user_by_email(&u.email.to_uppercase())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(by_email.id, u.id);
+
+    let att1 = AttachmentRecord {
+        id: Uuid::new_v4(),
+        ticket_id: t.id,
+        entity_id: e.id,
+        uploaded_by: u.id,
+        filename: "report.log".into(),
+        content_type: "text/plain".into(),
+        size_bytes: 128,
+        sha256: "a".repeat(64),
+        is_private: false,
+        redacted_count: 2,
+        created_at: Utc::now(),
+    };
+    let att2 = AttachmentRecord {
+        id: Uuid::new_v4(),
+        ticket_id: t.id,
+        entity_id: e.id,
+        uploaded_by: u.id,
+        filename: "internal-dump.txt".into(),
+        content_type: "text/plain".into(),
+        size_bytes: 256,
+        sha256: "b".repeat(64),
+        is_private: true,
+        redacted_count: 0,
+        created_at: Utc::now(),
+    };
+
+    db.create_attachment(&att1).await.unwrap();
+    db.create_attachment(&att2).await.unwrap();
+
+    let got = db.get_attachment(att1.id).await.unwrap().unwrap();
+    assert_eq!(got.filename, "report.log");
+    assert_eq!(got.redacted_count, 2);
+    assert!(!got.is_private);
+
+    let list = db.list_attachments_for_ticket(t.id).await.unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().any(|a| a.id == att2.id && a.is_private));
 }

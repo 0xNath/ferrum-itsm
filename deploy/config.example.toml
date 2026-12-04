@@ -56,6 +56,54 @@ sovereign_ai = false
 session_secret = "change-this-to-a-long-random-secret-in-production"
 allow_private_webhooks_dev = false
 
+[storage]
+# "local" (content-addressed SHA-256 sharding) or "s3" (S3/MinIO with AWS SigV4)
+backend = "local"
+local_path = "/var/lib/ferrum-itsm/blobs"
+max_upload_bytes = 10485760
+
+# [storage.s3]
+# endpoint = "https://minio.example.org:9000"
+# region = "eu-west-1"
+# bucket = "ferrum-itsm-blobs"
+# access_key_id = "minio-access-key"
+# secret_access_key = "minio-secret-key"
+# prefix = "prod"
+
+[secret_guard]
+# Zero-egress pure-Rust scanner policy: "off" | "warn" | "redact" | "block"
+policy = "redact"
+# Per-entity overrides (longest prefix match):
+# [secret_guard.entity_policies]
+# "/root/corp/fr/" = "block"
+
+# [mail.smtp]
+# enabled = true
+# host = "smtp.example.org"
+# port = 587
+# username = "itsm@example.org"
+# password = "smtp-password"
+# from = "Ferrum ITSM <itsm@example.org>"
+# message_id_domain = "itsm.example.org"
+# implicit_tls = false  # false = STARTTLS (587), true = SMTPS (465)
+
+# [mail.ingest]
+# enabled = true
+# secret = "change-me-to-a-32-byte-hmac-secret"
+# default_entity_path = "/root/corp/fr/"
+# max_skew_secs = 300
+
+# [mail.imap]
+# enabled = false
+# host = "imap.example.org"
+# port = 993
+# username = "support@example.org"
+# password = "imap-password"
+# mailbox = "INBOX"
+# poll_interval_secs = 60
+# require_tls = true  # strictly enforced; plaintext IMAP is rejected
+# default_entity_path = "/root/corp/fr/"
+
 # [[webhooks]]
 # name = "chatops"
 # url = "https://hooks.example.org/ferrum"

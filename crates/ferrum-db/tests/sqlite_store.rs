@@ -15,3 +15,9 @@ async fn sqlite_oidc_jit_upsert_and_role_resync() {
     let db = Database::connect("sqlite::memory:", 1).await.unwrap();
     common::oidc_scenario(&db).await;
 }
+
+#[tokio::test]
+async fn sqlite_attachments_and_mail_lookups() {
+    let db = Database::connect("sqlite::memory:", 1).await.unwrap();
+    common::attachments_scenario(&db).await;
+}

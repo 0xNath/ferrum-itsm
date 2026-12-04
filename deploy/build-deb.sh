@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${VERSION:-0.2.0~rc.1}"
+VERSION="${VERSION:-0.2.0}"
 ARCH="${ARCH:-amd64}"
 PKG_NAME="ferrum-itsm"
 STAGE_DIR="dist/${PKG_NAME}_${VERSION}_${ARCH}"

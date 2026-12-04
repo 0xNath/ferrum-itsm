@@ -9,16 +9,34 @@
 
 ## Highlights
 
-- **100% Greenfield**: Zero legacy SQL or PHP debt; clean Cargo workspace (`ferrum-core`, `ferrum-db`, `ferrum-tickets`, `ferrum-webhooks`, `ferrum-server`).
+- **100% Greenfield**: Zero legacy SQL or PHP debt; clean Cargo workspace (`ferrum-core`, `ferrum-blobs`, `ferrum-mail`, `ferrum-db`, `ferrum-tickets`, `ferrum-webhooks`, `ferrum-server`).
 - **PostgreSQL + SQLite**: Run a single self-contained binary with embedded migrations on SQLite for instant evaluation/edge deployments, or PostgreSQL 16+ for production.
 - **Hierarchical Entities & Type-Safe RBAC**: Materialized paths (`/root/corp/fr/`), granular permissions (`ticket:read`, `ticket:write`, `ticket:assign`, `ticket:read_private`, `change:approve`, `entity:admin`, `audit:read`, `webhook:manage`) enforced at the type boundary via `AuthorizedContext`.
 - **ITIL Core**: Incidents, Requests, and Changes with explicit state transitions, ITIL Impact x Urgency priority matrix, deterministic business-hours SLA engine (TTO/TTR + pause-on-Pending), and strictly isolated public/private followups.
+- **Pluggable `BlobStore` & Zero-Egress `SecretGuard`**: Content-addressed SHA-256 local storage (or S3/MinIO with pure-Rust AWS SigV4) paired with an offline pure-Rust scanner that detects/redacts/blocks IBANs, payment cards, French NIR (including Corsican `2A`/`2B`), API tokens, private keys, and connection strings across tickets, followups, emails, and text attachments.
+- **Email Gateway (`ferrum-mail`)**: Outbound SMTP over TLS with deterministic RFC 5322 threading (`Message-ID`, `In-Reply-To`, `References`), private-note isolation, pure-Rust MIME/RFC 2047 parser, strict OOO/auto-reply anti-loop guard, HMAC-SHA256 `POST /api/v1/mail/ingest`, and TLS-enforced IMAP collector.
 - **Real-Time Live Updates**: Built-in WebSocket hub (`/ws`) with live room presence and RBAC-filtered event streaming over a pluggable `EventBus` (`InMemoryBus` default, Valkey/NATS ready).
 - **Tamper-Evident Audit Log**: Sequential SHA-256 hash chain verifiable via `/api/v1/audit/verify` and `/admin/audit`.
 - **SSO (OIDC + PKCE)**: Authorization Code flow with PKCE S256, JIT provisioning and declarative group-to-`(entity, role, recursive)` mapping re-synced on every login.
 - **ACL-First Full-Text Search**: SQLite FTS5 / PostgreSQL `tsvector`; results are restricted to the caller's entity scopes and private followups are never indexed.
 - **Role-Adapted UI**: `/portal` self-service for requesters, `/tickets` technician console with quick views and live search (progressive enhancement, works without JS).
 - **Strict SSR Security**: Axum + Askama compile-time XSS-escaped templates, embedded zero-CDN Tabler-inspired CSS/JS, strict CSP (`script-src 'self'`, `style-src 'self'`, zero inline handlers, zero `innerHTML`), Argon2id passwords, and SSRF-guarded HMAC-SHA256 webhooks.
+
+## Screenshots
+
+Captured from a live `ferrum-itsm --seed-demo` instance:
+
+### Technician Console (`/tickets`)
+![Technician Console](docs/img/technician-console.png)
+
+### Ticket Detail with Live Timeline & SecretGuard-Redacted Attachments (`/tickets/{id}`)
+![Ticket Detail](docs/img/ticket-detail.png)
+
+### Self-Service Portal (`/portal`)
+![Self-Service Portal](docs/img/self-service-portal.png)
+
+### Tamper-Evident Audit Hash Chain (`/admin/audit`)
+![Audit Hash Chain](docs/img/audit-chain.png)
 
 ## 1-Binary Quickstart
 

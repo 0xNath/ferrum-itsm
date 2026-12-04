@@ -11,10 +11,11 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use uuid::Uuid;
 
 use crate::repo::{
-    AuditRepo, DbError, EntityRepo, FollowupRecord, NewAuditEntry, OidcAssignmentInput,
-    OidcUpsertOutcome, OidcUserUpsert, QuickView, SSO_PASSWORD_MARKER, TERMINAL_STATUSES,
-    TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo, parse_permissions_json,
-    sanitize_username, search_tokens, serialize_permissions_json,
+    AttachmentRecord, AttachmentRepo, AuditRepo, DbError, EntityRepo, FollowupRecord,
+    NewAuditEntry, OidcAssignmentInput, OidcUpsertOutcome, OidcUserUpsert, QuickView,
+    SSO_PASSWORD_MARKER, TERMINAL_STATUSES, TicketRecord, TicketRepo, TicketSearchFilter,
+    UserRecord, UserRepo, parse_permissions_json, sanitize_username, search_tokens,
+    serialize_permissions_json,
 };
 
 static SQLITE_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/sqlite");
@@ -329,6 +330,17 @@ impl UserRepo for SqliteStore {
         row.map(row_to_user).transpose()
     }
 
+    async fn get_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, username, display_name, email, password_hash, active, created_at
+             FROM users WHERE lower(email) = lower(?1)",
+        )
+        .bind(email)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_user).transpose()
+    }
+
     async fn list_users(&self) -> Result<Vec<UserRecord>, DbError> {
         let rows = sqlx::query(
             "SELECT id, username, display_name, email, password_hash, active, created_at
@@ -560,6 +572,14 @@ impl TicketRepo for SqliteStore {
         row.map(row_to_ticket).transpose()
     }
 
+    async fn get_ticket_by_number(&self, number: i64) -> Result<Option<TicketRecord>, DbError> {
+        let row = sqlx::query("SELECT * FROM tickets WHERE number = ?1")
+            .bind(number)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(row_to_ticket).transpose()
+    }
+
     async fn list_tickets(&self) -> Result<Vec<TicketRecord>, DbError> {
         let rows = sqlx::query("SELECT * FROM tickets ORDER BY number DESC")
             .fetch_all(&self.pool)
@@ -765,4 +785,73 @@ impl AuditRepo for SqliteStore {
             })
             .collect()
     }
+}
+
+#[async_trait]
+impl AttachmentRepo for SqliteStore {
+    async fn create_attachment(&self, att: &AttachmentRecord) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO attachments (
+                id, ticket_id, entity_id, uploaded_by, filename, content_type,
+                size_bytes, sha256, is_private, redacted_count, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        )
+        .bind(att.id.to_string())
+        .bind(att.ticket_id.to_string())
+        .bind(att.entity_id.to_string())
+        .bind(att.uploaded_by.to_string())
+        .bind(&att.filename)
+        .bind(&att.content_type)
+        .bind(att.size_bytes)
+        .bind(&att.sha256)
+        .bind(if att.is_private { 1i64 } else { 0i64 })
+        .bind(i64::from(att.redacted_count))
+        .bind(att.created_at.to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_attachment(&self, id: Uuid) -> Result<Option<AttachmentRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, ticket_id, entity_id, uploaded_by, filename, content_type,
+                    size_bytes, sha256, is_private, redacted_count, created_at
+             FROM attachments WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_attachment).transpose()
+    }
+
+    async fn list_attachments_for_ticket(
+        &self,
+        ticket_id: Uuid,
+    ) -> Result<Vec<AttachmentRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, ticket_id, entity_id, uploaded_by, filename, content_type,
+                    size_bytes, sha256, is_private, redacted_count, created_at
+             FROM attachments WHERE ticket_id = ?1 ORDER BY created_at ASC",
+        )
+        .bind(ticket_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(row_to_attachment).collect()
+    }
+}
+
+fn row_to_attachment(r: sqlx::sqlite::SqliteRow) -> Result<AttachmentRecord, DbError> {
+    Ok(AttachmentRecord {
+        id: parse_uuid(r.try_get::<String, _>("id")?.as_str())?,
+        ticket_id: parse_uuid(r.try_get::<String, _>("ticket_id")?.as_str())?,
+        entity_id: parse_uuid(r.try_get::<String, _>("entity_id")?.as_str())?,
+        uploaded_by: parse_uuid(r.try_get::<String, _>("uploaded_by")?.as_str())?,
+        filename: r.try_get("filename")?,
+        content_type: r.try_get("content_type")?,
+        size_bytes: r.try_get("size_bytes")?,
+        sha256: r.try_get("sha256")?,
+        is_private: r.try_get::<i64, _>("is_private")? != 0,
+        redacted_count: r.try_get::<i64, _>("redacted_count")? as i32,
+        created_at: parse_dt(r.try_get::<String, _>("created_at")?.as_str())?,
+    })
 }

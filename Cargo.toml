@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/ferrum-core",
+    "crates/ferrum-blobs",
+    "crates/ferrum-mail",
     "crates/ferrum-db",
     "crates/ferrum-tickets",
     "crates/ferrum-webhooks",
@@ -9,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0-rc.1"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/0xNath/ferrum-itsm"
@@ -27,13 +29,14 @@ askama = "0.13"
 async-trait = "0.1"
 base64 = "0.22"
 rand_core = { version = "0.6", features = ["getrandom"] }
-axum = { version = "0.8", features = ["ws", "macros"] }
+axum = { version = "0.8", features = ["ws", "macros", "multipart"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
 hex = "0.4"
 hmac = "0.12"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+lettre = { version = "0.11", default-features = false, features = ["tokio1", "tokio1-rustls-tls", "smtp-transport", "builder"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

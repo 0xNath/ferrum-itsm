@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod attachments;
+pub mod mail;
 pub mod middleware;
 pub mod oidc;
 pub mod routes;
@@ -38,6 +40,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/portal/cards", get(routes::portal_cards))
         .route("/portal/tickets/{id}", get(routes::portal_ticket_page))
         .route("/portal/tickets/{id}/reply", post(routes::portal_reply))
+        .route(
+            "/portal/tickets/{id}/attachments",
+            post(attachments::upload_portal_attachment),
+        )
         // Technician console
         .route(
             "/tickets",
@@ -50,9 +56,15 @@ pub fn build_router(state: AppState) -> Router {
             "/tickets/{id}/followups",
             post(routes::ticket_followup_form),
         )
+        .route(
+            "/tickets/{id}/attachments",
+            post(attachments::upload_ticket_attachment),
+        )
+        .route("/attachments/{id}", get(attachments::download_attachment))
         .route("/admin/audit", get(routes::audit_page))
         // REST JSON API
         .route("/api/v1/auth/login", post(routes::api_login))
+        .route("/api/v1/mail/ingest", post(mail::api_mail_ingest))
         .route(
             "/api/v1/tickets",
             get(routes::api_list_tickets).post(routes::api_create_ticket),

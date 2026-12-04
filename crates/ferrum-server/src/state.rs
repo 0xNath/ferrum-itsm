@@ -6,14 +6,22 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use axum::http::HeaderMap;
 use chrono::Duration;
+use ferrum_blobs::{
+    BlobStore, LocalFsBlobStore, S3BlobStore, S3Config, SecretGuard, SecretGuardPolicy,
+};
 use ferrum_core::auth::SessionToken;
 use ferrum_core::oidc::{OIDC_TX_COOKIE_NAME, OIDC_TX_TTL_SECS};
 use ferrum_core::{
     AppConfig, AuthorizedContext, InMemoryBus, ModuleRegistry, OidcConfig, Permission,
 };
 use ferrum_db::{Database, UserRepo};
-use ferrum_tickets::{SlaPolicy, TicketService};
+use ferrum_mail::{
+    MailSender, OutboundEmail, SmtpConfig, SmtpSender, format_followup_message_id,
+    format_ticket_message_id, format_ticket_subject,
+};
+use ferrum_tickets::{Followup, SlaPolicy, Ticket, TicketService};
 use tokio::sync::RwLock;
+use tracing::warn;
 
 use crate::oidc::{HttpOidcClient, OidcClient};
 
@@ -26,9 +34,13 @@ pub struct AppState {
     pub bus: Arc<InMemoryBus>,
     pub tickets: TicketService<Database, InMemoryBus>,
     pub modules: Arc<ModuleRegistry>,
+    pub blobs: Arc<dyn BlobStore>,
+    pub mail_sender: Option<Arc<dyn MailSender>>,
     pub draining: Arc<AtomicBool>,
     pub http_requests_total: Arc<AtomicU64>,
     pub ws_connections_active: Arc<AtomicU64>,
+    pub mail_auto_replies_ignored: Arc<AtomicU64>,
+    pub secret_guard_redactions_total: Arc<AtomicU64>,
     pub presence: Arc<RwLock<HashMap<String, BTreeSet<String>>>>,
     /// Present when `[auth.oidc]` is enabled; swappable for a mock in tests.
     pub oidc: Option<Arc<dyn OidcClient>>,
@@ -64,15 +76,77 @@ impl AppState {
             Some(cfg) if cfg.enabled => Some(Arc::new(HttpOidcClient::new(cfg.clone()))),
             _ => None,
         };
+
+        let blobs: Arc<dyn BlobStore> = if config.storage.backend == "s3" {
+            if let Some(s3) = &config.storage.s3 {
+                let s3_cfg = S3Config {
+                    endpoint: s3.endpoint.clone(),
+                    region: s3.region.clone(),
+                    bucket: s3.bucket.clone(),
+                    access_key_id: s3.access_key_id.clone(),
+                    secret_access_key: s3.secret_access_key.clone(),
+                    prefix: s3.prefix.clone(),
+                    max_size_bytes: config.storage.max_upload_bytes,
+                };
+                match S3BlobStore::new(s3_cfg) {
+                    Ok(store) => Arc::new(store),
+                    Err(err) => {
+                        warn!(error = %err, "Failed to initialize S3BlobStore; falling back to local FS");
+                        Arc::new(LocalFsBlobStore::new(
+                            &config.storage.local_path,
+                            config.storage.max_upload_bytes,
+                        ))
+                    }
+                }
+            } else {
+                Arc::new(LocalFsBlobStore::new(
+                    &config.storage.local_path,
+                    config.storage.max_upload_bytes,
+                ))
+            }
+        } else {
+            Arc::new(LocalFsBlobStore::new(
+                &config.storage.local_path,
+                config.storage.max_upload_bytes,
+            ))
+        };
+
+        let mail_sender: Option<Arc<dyn MailSender>> = match &config.mail.smtp {
+            Some(smtp) if smtp.enabled => {
+                let cfg = SmtpConfig {
+                    enabled: smtp.enabled,
+                    host: smtp.host.clone(),
+                    port: smtp.port,
+                    username: smtp.username.clone(),
+                    password: smtp.password.clone(),
+                    from: smtp.from.clone(),
+                    message_id_domain: smtp.message_id_domain.clone(),
+                    implicit_tls: smtp.implicit_tls,
+                };
+                match SmtpSender::new(&cfg) {
+                    Ok(sender) => Some(Arc::new(sender)),
+                    Err(err) => {
+                        warn!(error = %err, "Failed to initialize SmtpSender");
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+
         Self {
             config: Arc::new(config),
             db,
             bus,
             tickets,
             modules,
+            blobs,
+            mail_sender,
             draining: Arc::new(AtomicBool::new(false)),
             http_requests_total: Arc::new(AtomicU64::new(0)),
             ws_connections_active: Arc::new(AtomicU64::new(0)),
+            mail_auto_replies_ignored: Arc::new(AtomicU64::new(0)),
+            secret_guard_redactions_total: Arc::new(AtomicU64::new(0)),
             presence: Arc::new(RwLock::new(HashMap::new())),
             oidc,
         }
@@ -82,6 +156,139 @@ impl AppState {
     pub fn with_oidc_client(mut self, client: Arc<dyn OidcClient>) -> Self {
         self.oidc = Some(client);
         self
+    }
+
+    /// Replaces the BlobStore (used by tests with tempdir or custom adapters).
+    pub fn with_blob_store(mut self, store: Arc<dyn BlobStore>) -> Self {
+        self.blobs = store;
+        self
+    }
+
+    /// Replaces the outbound MailSender (used by tests with `MockMailSender`).
+    pub fn with_mail_sender(mut self, sender: Arc<dyn MailSender>) -> Self {
+        self.mail_sender = Some(sender);
+        self
+    }
+
+    /// Resolves the `SecretGuard` policy for a given entity path (longest prefix override,
+    /// falling back to the global `[secret_guard].policy`).
+    pub fn secret_guard_for_entity(&self, entity_path: &str) -> SecretGuard {
+        let mut best: Option<(&str, &str)> = None;
+        for (path, pol) in &self.config.secret_guard.entity_policies {
+            if entity_path.starts_with(path.as_str())
+                && best.is_none_or(|(b, _)| path.len() > b.len())
+            {
+                best = Some((path.as_str(), pol.as_str()));
+            }
+        }
+        let policy_str = best
+            .map(|(_, p)| p)
+            .unwrap_or(&self.config.secret_guard.policy);
+        let policy = SecretGuardPolicy::parse(policy_str).unwrap_or(SecretGuardPolicy::Redact);
+        SecretGuard::new(policy)
+    }
+
+    /// Scans `text` with `SecretGuard` for `entity_path`.
+    /// Returns `Err(reason)` if policy is `block` and secrets were detected.
+    pub fn scan_text(&self, entity_path: &str, text: &str) -> Result<(String, usize), String> {
+        let guard = self.secret_guard_for_entity(entity_path);
+        let outcome = guard.scan(text);
+        if outcome.blocked {
+            return Err(format!(
+                "content blocked by SecretGuard ({} sensitive item(s) detected)",
+                outcome.findings.len()
+            ));
+        }
+        let redacted = outcome.redacted_count();
+        if redacted > 0 {
+            self.secret_guard_redactions_total
+                .fetch_add(redacted as u64, Ordering::Relaxed);
+        }
+        Ok((outcome.output, redacted))
+    }
+
+    fn mail_domain(&self) -> &str {
+        self.config
+            .mail
+            .smtp
+            .as_ref()
+            .map(|s| s.message_id_domain.as_str())
+            .filter(|d| !d.is_empty())
+            .unwrap_or("ferrum.local")
+    }
+
+    /// Sends an outbound email notification when a ticket is created (if SMTP is configured).
+    pub async fn notify_ticket_created(&self, ticket: &Ticket) {
+        let Some(sender) = &self.mail_sender else {
+            return;
+        };
+        let Ok(Some(requester)) = self.db.get_user_by_id(ticket.requester_id).await else {
+            return;
+        };
+        if !requester.email.contains('@') {
+            return;
+        }
+        let domain = self.mail_domain();
+        let raw_body = format!(
+            "Ticket #{} has been created.\n\nTitle: {}\nPriority: {}\nStatus: {}\n\n{}\n",
+            ticket.number, ticket.title, ticket.priority, ticket.status, ticket.description
+        );
+        let body = match self.scan_text(ticket.entity_path.as_str(), &raw_body) {
+            Ok((clean, _)) => clean,
+            Err(_) => return,
+        };
+        let email = OutboundEmail {
+            to: requester.email,
+            subject: format_ticket_subject(ticket.number, &ticket.title),
+            body,
+            message_id: format_ticket_message_id(ticket.id, domain),
+            in_reply_to: None,
+            references: Vec::new(),
+        };
+        if let Err(err) = sender.send(&email).await {
+            warn!(ticket_id = %ticket.id, error = %err, "Failed to send ticket creation email");
+        }
+    }
+
+    /// Sends an outbound email notification for a PUBLIC followup.
+    /// Private technician notes are NEVER emailed to requesters.
+    pub async fn notify_public_followup(&self, ticket: &Ticket, followup: &Followup) {
+        if followup.is_private {
+            return;
+        }
+        let Some(sender) = &self.mail_sender else {
+            return;
+        };
+        let Ok(Some(requester)) = self.db.get_user_by_id(ticket.requester_id).await else {
+            return;
+        };
+        if !requester.email.contains('@') {
+            return;
+        }
+        let domain = self.mail_domain();
+        let root_msg_id = format_ticket_message_id(ticket.id, domain);
+        let raw_body = format!(
+            "New reply on ticket #{} from {}:\n\n{}\n",
+            ticket.number, followup.author_name, followup.body
+        );
+        let body = match self.scan_text(ticket.entity_path.as_str(), &raw_body) {
+            Ok((clean, _)) => clean,
+            Err(_) => return,
+        };
+        let email = OutboundEmail {
+            to: requester.email,
+            subject: format!(
+                "Re: {}",
+                format_ticket_subject(ticket.number, &ticket.title)
+            ),
+            body,
+            message_id: format_followup_message_id(ticket.id, followup.id, domain),
+            in_reply_to: Some(root_msg_id.clone()),
+            references: vec![root_msg_id],
+        };
+        if let Err(err) = sender.send(&email).await {
+            warn!(ticket_id = %ticket.id, error = %err, "Failed to send followup email");
+        }
     }
 
     /// The enabled OIDC configuration, if any.

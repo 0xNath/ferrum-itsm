@@ -69,6 +69,21 @@ pub struct FollowupRecord {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentRecord {
+    pub id: Uuid,
+    pub ticket_id: Uuid,
+    pub entity_id: Uuid,
+    pub uploaded_by: Uuid,
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub sha256: String,
+    pub is_private: bool,
+    pub redacted_count: i32,
+    pub created_at: DateTime<Utc>,
+}
+
 /// Quick views of the technician console.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum QuickView {
@@ -213,6 +228,7 @@ pub trait UserRepo: Send + Sync {
     async fn create_user(&self, user: &UserRecord) -> Result<(), DbError>;
     async fn get_user_by_id(&self, id: Uuid) -> Result<Option<UserRecord>, DbError>;
     async fn get_user_by_username(&self, username: &str) -> Result<Option<UserRecord>, DbError>;
+    async fn get_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DbError>;
     async fn list_users(&self) -> Result<Vec<UserRecord>, DbError>;
     async fn create_role(&self, role: &Role) -> Result<(), DbError>;
     async fn get_role_by_name(&self, name: &str) -> Result<Option<Role>, DbError>;
@@ -233,6 +249,7 @@ pub trait UserRepo: Send + Sync {
 pub trait TicketRepo: Send + Sync {
     async fn create_ticket(&self, ticket: &mut TicketRecord) -> Result<(), DbError>;
     async fn get_ticket(&self, id: Uuid) -> Result<Option<TicketRecord>, DbError>;
+    async fn get_ticket_by_number(&self, number: i64) -> Result<Option<TicketRecord>, DbError>;
     async fn list_tickets(&self) -> Result<Vec<TicketRecord>, DbError>;
     async fn update_ticket(&self, ticket: &TicketRecord) -> Result<(), DbError>;
     async fn add_followup(&self, followup: &FollowupRecord) -> Result<(), DbError>;
@@ -243,6 +260,16 @@ pub trait TicketRepo: Send + Sync {
         &self,
         filter: &TicketSearchFilter,
     ) -> Result<Vec<TicketRecord>, DbError>;
+}
+
+#[async_trait]
+pub trait AttachmentRepo: Send + Sync {
+    async fn create_attachment(&self, att: &AttachmentRecord) -> Result<(), DbError>;
+    async fn get_attachment(&self, id: Uuid) -> Result<Option<AttachmentRecord>, DbError>;
+    async fn list_attachments_for_ticket(
+        &self,
+        ticket_id: Uuid,
+    ) -> Result<Vec<AttachmentRecord>, DbError>;
 }
 
 #[async_trait]

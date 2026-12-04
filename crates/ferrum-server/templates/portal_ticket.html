@@ -39,5 +39,31 @@
       <button class="btn btn-primary" type="submit">Send</button>
     </form>
   </div>
+
+  <div class="card">
+    <h2 class="card-title">Attachments</h2>
+    {% if attachments.is_empty() %}
+    <p class="muted">No attachments yet.</p>
+    {% else %}
+    <ul>
+      {% for a in attachments %}
+      <li>
+        <a href="/attachments/{{ a.id }}">{{ a.filename }}</a>
+        <span class="muted">({{ a.size_bytes }} bytes)</span>
+        {% if a.redacted_count > 0 %}
+        <span class="badge">SecretGuard redacted: {{ a.redacted_count }}</span>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    <form method="post" action="/portal/tickets/{{ ticket.id }}/attachments" enctype="multipart/form-data">
+      <div class="form-group">
+        <label class="form-label" for="portal-file">Attach a file</label>
+        <input class="form-control" id="portal-file" name="file" type="file" required>
+      </div>
+      <button class="btn btn-primary" type="submit">Upload</button>
+    </form>
+  </div>
 </div>
 {% endblock %}
