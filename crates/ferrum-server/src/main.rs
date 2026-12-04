@@ -2,11 +2,13 @@
 
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use ferrum_core::{AppConfig, ModuleId};
 use ferrum_db::Database;
 use ferrum_server::build_router;
-use ferrum_server::seed::seed_demo;
+use ferrum_server::seed::{
+    BootstrapAdminInput, bootstrap_admin, generate_random_password, seed_demo,
+};
 use ferrum_server::state::AppState;
 use ferrum_webhooks::WebhookDispatcher;
 use tokio::net::TcpListener;
@@ -21,7 +23,7 @@ use tracing_subscriber::EnvFilter;
 )]
 struct Cli {
     /// Path to TOML configuration file
-    #[arg(long)]
+    #[arg(long, global = true)]
     config: Option<PathBuf>,
 
     /// Validate configuration and exit 0
@@ -31,6 +33,31 @@ struct Cli {
     /// Seed demo entity hierarchy, roles, users, and sample tickets
     #[arg(long)]
     seed_demo: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Bootstrap /root/, base roles, and an initial administrator account (no demo data)
+    BootstrapAdmin {
+        /// Administrator username
+        #[arg(long, default_value = "admin")]
+        username: String,
+
+        /// Administrator display name
+        #[arg(long, default_value = "System Administrator")]
+        display_name: String,
+
+        /// Administrator email address
+        #[arg(long, default_value = "admin@localhost")]
+        email: String,
+
+        /// Administrator password (min 12 chars); falls back to FERRUM_ADMIN_PASSWORD or a generated password
+        #[arg(long)]
+        password: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -67,6 +94,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let db = Database::connect(&config.database.url, config.database.max_connections).await?;
+
+    if let Some(Command::BootstrapAdmin {
+        username,
+        display_name,
+        email,
+        password,
+    }) = cli.command
+    {
+        let password = password
+            .or_else(|| std::env::var("FERRUM_ADMIN_PASSWORD").ok())
+            .filter(|s| !s.is_empty());
+        let (pw, generated) = match password {
+            Some(p) => (p, false),
+            None => (generate_random_password(), true),
+        };
+        let res = bootstrap_admin(
+            &db,
+            BootstrapAdminInput {
+                username,
+                display_name,
+                email,
+                password: pw.clone(),
+            },
+        )
+        .await?;
+        if res.user_created {
+            println!(
+                "Bootstrapped administrator '{}' on /root/ (recursive).",
+                res.username
+            );
+            if generated {
+                println!("Generated password (save it now, not shown again): {pw}");
+            }
+        } else {
+            println!(
+                "Administrator '{}' already exists; ensured admin role on /root/ (password unchanged).",
+                res.username
+            );
+        }
+        return Ok(());
+    }
+
     let bind_addr = config.server.bind.clone();
     let webhooks_cfg = config.webhooks.clone();
     let allow_private = config.security.allow_private_webhooks_dev;
