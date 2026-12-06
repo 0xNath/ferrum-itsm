@@ -6,7 +6,7 @@
 2. **Strict Content Security Policy (CSP) & Defense-in-Depth Headers**:
    - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'`
    - Zero external CDNs, zero inline `<script>` or `<style>` tags, zero inline `on*=` handlers, and zero `innerHTML` usage in client JavaScript (verified continuously via `make csp-check` and CI).
-   - Every response sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`, `Cross-Origin-Opener-Policy: same-origin`, conditional `Strict-Transport-Security: max-age=31536000; includeSubDomains` (when `server.cookie_secure = true`), default `Cache-Control: no-store` (unless a route explicitly opts in, e.g., public static assets), and a sanitized or generated `X-Request-Id`.
+   - Every response sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`, `Cross-Origin-Opener-Policy: same-origin`, conditional `Strict-Transport-Security: max-age=31536000; includeSubDomains` (when `server.cookie_secure = true`), default `Cache-Control: no-store` (unless a route explicitly opts in, e.g., public static assets), and a sanitized or generated `X-Request-Id`.
    - Router-level `DefaultBodyLimit` (`storage.max_upload_bytes + 1 MiB`) caps request payloads against memory exhaustion DoS.
 3. **XSS, CSRF & WebSocket (CSWSH) Defenses**:
    - All HTML is rendered server-side through Askama compile-time auto-escaped templates.

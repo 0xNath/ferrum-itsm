@@ -15,7 +15,7 @@ Run this read-only audit before approving or shipping any security-sensitive cha
    - Verify every domain service operation requires `&AuthorizedContext`.
    - Confirm `is_private = true` followups and attachments are never returned to callers lacking `ticket:read_private` in REST handlers, SSR templates, full-text search indexes, WebSocket `event_visible_to`, or outbound email notifications.
 3. **HTTP Headers, Cookies & Rate Limiting**:
-   - Verify `middleware.rs` sets `CSP_POLICY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, conditional `Strict-Transport-Security`, default `Cache-Control: no-store`, and `X-Request-Id`.
+   - Verify `middleware.rs` sets `CSP_POLICY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `X-Frame-Options: DENY`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, conditional `Strict-Transport-Security`, default `Cache-Control: no-store`, and `X-Request-Id`.
    - Confirm session login/logout cookies preserve `HttpOnly`, `SameSite=Lax`, and conditional `Secure`.
    - Verify brute-force `LoginRateLimiter` runs before Argon2id verification on both `/login` and `/api/v1/auth/login`.
 4. **WebSocket CSWSH & Room Isolation**:

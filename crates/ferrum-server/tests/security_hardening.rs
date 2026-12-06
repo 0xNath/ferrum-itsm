@@ -6,7 +6,9 @@ use std::time::Duration;
 use ferrum_core::AppConfig;
 use ferrum_db::Database;
 use ferrum_server::build_router;
-use ferrum_server::middleware::{COOP_POLICY, CSP_POLICY, HSTS_POLICY, PERMISSIONS_POLICY};
+use ferrum_server::middleware::{
+    COOP_POLICY, CSP_POLICY, HSTS_POLICY, PERMISSIONS_POLICY, REFERRER_POLICY,
+};
 use ferrum_server::seed::{BootstrapAdminInput, bootstrap_admin, generate_random_password};
 use ferrum_server::state::{
     AppState, IP_LOGIN_RATE_LIMIT_MAX_ATTEMPTS, LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
@@ -59,8 +61,8 @@ fn assert_strict_security_headers(
     );
     assert_eq!(
         headers.get("referrer-policy").and_then(|v| v.to_str().ok()),
-        Some("no-referrer"),
-        "{context}: missing Referrer-Policy: no-referrer"
+        Some(REFERRER_POLICY),
+        "{context}: missing or mismatched Referrer-Policy"
     );
     assert_eq!(
         headers
@@ -703,6 +705,79 @@ async fn csrf_guard_blocks_cross_site_and_cross_origin_but_allows_same_origin_an
         r_ingest.status(),
         403,
         "/api/v1/mail/ingest must bypass browser CSRF guard"
+    );
+}
+
+#[tokio::test]
+async fn login_page_referrer_policy_is_same_origin_and_compatible_with_csrf_guard() {
+    let (base, state) = spawn_clean_server(false).await;
+    let password = generate_random_password();
+    bootstrap_admin(
+        &state.db,
+        BootstrapAdminInput {
+            username: "login_admin".into(),
+            display_name: "Login Admin".into(),
+            email: "login_admin@example.org".into(),
+            password: password.clone(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // GET /login must emit Referrer-Policy: same-origin (not no-referrer, which causes browsers to
+    // send Origin: null on same-origin <form method="post"> submissions).
+    let login_page = client.get(format!("{base}/login")).send().await.unwrap();
+    assert_eq!(login_page.status(), 200);
+    assert_strict_security_headers(login_page.headers(), "GET /login", false);
+    assert_eq!(
+        login_page
+            .headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("same-origin"),
+        "GET /login must send Referrer-Policy: same-origin"
+    );
+
+    // Same-origin HTML form POST /login must succeed with redirect + session cookie.
+    let r_ok = client
+        .post(format!("{base}/login"))
+        .header("origin", &base)
+        .header("sec-fetch-site", "same-origin")
+        .form(&[("username", "login_admin"), ("password", password.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r_ok.status(),
+        303,
+        "same-origin form POST /login must succeed instead of hitting 403 CSRF rejection"
+    );
+    assert_eq!(
+        r_ok.headers().get("location").and_then(|v| v.to_str().ok()),
+        Some("/tickets")
+    );
+    assert!(
+        r_ok.headers().contains_key("set-cookie"),
+        "successful POST /login must issue session cookie"
+    );
+
+    // Explicitly spoofed/null Origin on form POST /login must still be rejected by csrf_guard.
+    let r_null = client
+        .post(format!("{base}/login"))
+        .header("origin", "null")
+        .form(&[("username", "login_admin"), ("password", password.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_null.status(), 403);
+    assert_eq!(
+        r_null.text().await.unwrap(),
+        "cross-origin request rejected"
     );
 }
 

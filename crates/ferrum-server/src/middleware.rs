@@ -17,6 +17,9 @@ use crate::state::AppState;
 
 pub const CSP_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'";
 pub const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), payment=()";
+/// Prevent cross-origin referrer leakage while preserving `Origin` on same-origin HTML form `POST`s
+/// (under `no-referrer`, browsers strip `Origin` to `"null"` on `<form method="post">`, triggering `csrf_guard`).
+pub const REFERRER_POLICY: &str = "same-origin";
 pub const COOP_POLICY: &str = "same-origin";
 pub const HSTS_POLICY: &str = "max-age=31536000; includeSubDomains";
 
@@ -60,7 +63,7 @@ pub async fn security_headers(
     );
     headers.insert(
         HeaderName::from_static("referrer-policy"),
-        HeaderValue::from_static("no-referrer"),
+        HeaderValue::from_static(REFERRER_POLICY),
     );
     headers.insert(
         HeaderName::from_static("x-frame-options"),
