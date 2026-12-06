@@ -87,16 +87,36 @@ pub trait ImapMailboxClient: Send + Sync {
     async fn fetch_unseen(&self) -> Result<Vec<Vec<u8>>, MailError>;
 }
 
+/// Default timeout applied to each IMAP `fetch_unseen` poll cycle.
+pub const DEFAULT_IMAP_POLL_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Background polling collector that drains unseen RFC 5322 messages on a schedule.
 pub struct ImapCollector<C: ImapMailboxClient + 'static> {
     config: ImapConfig,
     client: Arc<C>,
+    timeout: Duration,
 }
 
 impl<C: ImapMailboxClient + 'static> ImapCollector<C> {
     pub fn new(config: ImapConfig, client: Arc<C>) -> Result<Self, MailError> {
         config.validate()?;
-        Ok(Self { config, client })
+        Ok(Self {
+            config,
+            client,
+            timeout: DEFAULT_IMAP_POLL_TIMEOUT,
+        })
+    }
+
+    /// Overrides the per-poll network timeout.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    async fn fetch_unseen_bounded(&self) -> Result<Vec<Vec<u8>>, MailError> {
+        tokio::time::timeout(self.timeout, self.client.fetch_unseen())
+            .await
+            .map_err(|_| MailError::Send("IMAP poll timed out".into()))?
     }
 
     /// Runs a single poll cycle and passes each raw email to `handler`.
@@ -105,7 +125,7 @@ impl<C: ImapMailboxClient + 'static> ImapCollector<C> {
         F: FnMut(Vec<u8>) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
-        let messages = self.client.fetch_unseen().await?;
+        let messages = self.fetch_unseen_bounded().await?;
         let count = messages.len();
         for raw in messages {
             handler(raw).await;
@@ -127,7 +147,7 @@ impl<C: ImapMailboxClient + 'static> ImapCollector<C> {
             info!(host = %host, mailbox = %mailbox, "IMAP/TLS collector started");
             loop {
                 ticker.tick().await;
-                match self.client.fetch_unseen().await {
+                match self.fetch_unseen_bounded().await {
                     Ok(msgs) => {
                         for raw in msgs {
                             handler(raw).await;
@@ -215,5 +235,38 @@ mod tests {
             .unwrap();
         assert_eq!(count, 2);
         assert_eq!(seen.len(), 2);
+    }
+
+    struct HangingImapClient;
+
+    #[async_trait]
+    impl ImapMailboxClient for HangingImapClient {
+        async fn fetch_unseen(&self) -> Result<Vec<Vec<u8>>, MailError> {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn collector_enforces_poll_timeout_on_hanging_server() {
+        let cfg = ImapConfig {
+            enabled: true,
+            host: "imap.example.org".into(),
+            port: 993,
+            username: "support@example.org".into(),
+            password: "secret".into(),
+            mailbox: "INBOX".into(),
+            poll_interval_secs: 30,
+            require_tls: true,
+            default_entity_path: "/root/".into(),
+        };
+        let collector = ImapCollector::new(cfg, Arc::new(HangingImapClient))
+            .unwrap()
+            .with_timeout(Duration::from_millis(50));
+        let err = collector.poll_once(|_| async {}).await.unwrap_err();
+        assert!(
+            matches!(err, MailError::Send(ref m) if m.contains("timed out")),
+            "expected IMAP poll timeout error, got {err:?}"
+        );
     }
 }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use ferrum_core::{AppConfig, ModuleId};
 use ferrum_db::Database;
-use ferrum_server::backup::{run_backup, verify_audit_chain};
+use ferrum_server::backup::{run_backup, verify_audit_chain, verify_backup};
 use ferrum_server::build_router;
 use ferrum_server::seed::{
     BootstrapAdminInput, bootstrap_admin, generate_random_password, seed_demo,
@@ -71,6 +71,12 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Verify an offline backup snapshot directory against its MANIFEST.json and audit chain
+    VerifyBackup {
+        /// Backup snapshot directory containing MANIFEST.json
+        #[arg(long)]
+        input: PathBuf,
+    },
 }
 
 #[tokio::main]
@@ -118,6 +124,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             config.event_bus.backend,
             config.server.log_format
+        );
+        return Ok(());
+    }
+
+    if let Some(Command::VerifyBackup { input }) = &cli.command {
+        let manifest = verify_backup(input).await?;
+        println!(
+            "Backup verified OK -> {} (backend={}, audit_entries={}, blobs={})",
+            input.display(),
+            manifest.backend,
+            manifest.audit_entries,
+            manifest.blob_count
         );
         return Ok(());
     }
@@ -189,7 +207,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         }
-        None => {}
+        Some(Command::VerifyBackup { .. }) | None => {}
     }
 
     for warning in config.security_warnings() {

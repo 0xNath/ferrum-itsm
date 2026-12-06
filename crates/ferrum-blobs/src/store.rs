@@ -31,6 +31,8 @@ pub enum BlobError {
     Http(String),
     #[error("storage configuration error: {0}")]
     Config(String),
+    #[error("blob integrity mismatch: expected {expected}, got {actual}")]
+    IntegrityMismatch { expected: String, actual: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,13 +145,21 @@ impl BlobStore for LocalFsBlobStore {
 
     async fn get(&self, sha256: &str) -> Result<Vec<u8>, BlobError> {
         let path = self.object_path(sha256)?;
-        match tokio::fs::read(&path).await {
-            Ok(bytes) => Ok(bytes),
+        let bytes = match tokio::fs::read(&path).await {
+            Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Err(BlobError::NotFound(sha256.to_string()))
+                return Err(BlobError::NotFound(sha256.to_string()));
             }
-            Err(e) => Err(BlobError::Io(e)),
+            Err(e) => return Err(BlobError::Io(e)),
+        };
+        let actual = sha256_hex(&bytes);
+        if actual != sha256 {
+            return Err(BlobError::IntegrityMismatch {
+                expected: sha256.to_string(),
+                actual,
+            });
         }
+        Ok(bytes)
     }
 
     async fn delete(&self, sha256: &str) -> Result<(), BlobError> {
@@ -298,6 +308,7 @@ impl S3BlobStore {
         config.validate()?;
         let client = Client::builder()
             .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| BlobError::Http(e.to_string()))?;
         Ok(Self { config, client })
@@ -411,10 +422,25 @@ impl BlobStore for S3BlobStore {
                 resp.status()
             )));
         }
-        resp.bytes()
+        let bytes = resp
+            .bytes()
             .await
             .map(|b| b.to_vec())
-            .map_err(|e| BlobError::Http(e.to_string()))
+            .map_err(|e| BlobError::Http(e.to_string()))?;
+        if bytes.len() > self.config.max_size_bytes {
+            return Err(BlobError::TooLarge {
+                size: bytes.len(),
+                max: self.config.max_size_bytes,
+            });
+        }
+        let actual = sha256_hex(&bytes);
+        if actual != sha256 {
+            return Err(BlobError::IntegrityMismatch {
+                expected: sha256.to_string(),
+                actual,
+            });
+        }
+        Ok(bytes)
     }
 
     async fn delete(&self, sha256: &str) -> Result<(), BlobError> {
@@ -575,5 +601,113 @@ mod tests {
 
         cfg.endpoint = "ftp://bad".into();
         assert!(cfg.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn local_fs_get_detects_on_disk_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalFsBlobStore::new(dir.path(), 1024);
+
+        let meta = store.put(b"original-integrity-payload").await.unwrap();
+        let path = dir
+            .path()
+            .join(&meta.sha256[0..2])
+            .join(&meta.sha256[2..4])
+            .join(&meta.sha256);
+        std::fs::write(&path, b"corrupted-payload").unwrap();
+
+        let err = store.get(&meta.sha256).await.unwrap_err();
+        assert!(
+            matches!(err, BlobError::IntegrityMismatch { ref expected, .. } if expected == &meta.sha256),
+            "expected IntegrityMismatch, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn s3_store_rejects_redirects_and_verifies_sha256_integrity() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let digest = sha256_hex(b"trusted-blob");
+
+        // 1. Redirect trap: S3 client must NEVER follow 302 redirects (SSRF defense).
+        let trap_hit = Arc::new(AtomicBool::new(false));
+        let trap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trap_addr = trap_listener.local_addr().unwrap();
+        let trap_flag = trap_hit.clone();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = trap_listener.accept().await {
+                trap_flag.store(true, Ordering::SeqCst);
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await;
+            }
+        });
+
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_addr = redirect_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = redirect_listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{trap_addr}/internal\r\nContent-Length: 0\r\n\r\n"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let redirect_cfg = S3Config {
+            endpoint: format!("http://{redirect_addr}"),
+            region: "us-east-1".into(),
+            bucket: "ferrum".into(),
+            access_key_id: "key".into(),
+            secret_access_key: "secret".into(),
+            prefix: "".into(),
+            max_size_bytes: 1024,
+        };
+        let redirect_store = S3BlobStore::new(redirect_cfg).unwrap();
+        let err = redirect_store.get(&digest).await.unwrap_err();
+        assert!(
+            matches!(err, BlobError::Http(_)),
+            "302 redirect must fail as HTTP error, got {err:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !trap_hit.load(Ordering::SeqCst),
+            "S3BlobStore must NEVER follow HTTP redirects"
+        );
+
+        // 2. Tampered response body: SHA-256 mismatch must fail with IntegrityMismatch.
+        let tamper_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tamper_addr = tamper_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = tamper_listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let body = b"tampered-bytes";
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.write_all(body).await;
+            }
+        });
+
+        let tamper_cfg = S3Config {
+            endpoint: format!("http://{tamper_addr}"),
+            region: "us-east-1".into(),
+            bucket: "ferrum".into(),
+            access_key_id: "key".into(),
+            secret_access_key: "secret".into(),
+            prefix: "".into(),
+            max_size_bytes: 1024,
+        };
+        let tamper_store = S3BlobStore::new(tamper_cfg).unwrap();
+        let err = tamper_store.get(&digest).await.unwrap_err();
+        assert!(
+            matches!(err, BlobError::IntegrityMismatch { ref expected, .. } if expected == &digest),
+            "expected IntegrityMismatch on tampered S3 payload, got {err:?}"
+        );
     }
 }

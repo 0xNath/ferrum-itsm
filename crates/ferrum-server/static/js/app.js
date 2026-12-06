@@ -4,8 +4,21 @@
   // Replaces the children of `target` with the nodes of an HTML fragment fetched
   // from our own origin. The markup is parsed by DOMParser into an inert document
   // and nodes are moved over, so no string is ever interpreted as live HTML.
-  async function fetchFragment(url) {
-    const resp = await fetch(url, { credentials: "same-origin", headers: { Accept: "text/html" } });
+  async function fetchFragment(url, signal) {
+    const opts = { credentials: "same-origin", headers: { Accept: "text/html" } };
+    if (signal) {
+      opts.signal = signal;
+    }
+    const resp = await fetch(url, opts);
+    if (
+      resp.status === 401 ||
+      (resp.redirected && new URL(resp.url, window.location.origin).pathname === "/login")
+    ) {
+      window.location.assign("/login");
+      const err = new Error("session expired");
+      err.name = "SessionExpiredError";
+      throw err;
+    }
     if (!resp.ok) {
       throw new Error("fragment request failed: " + resp.status);
     }
@@ -369,6 +382,7 @@
     const pills = Array.from(document.querySelectorAll(".pill-tabs .pill"));
     let timer = null;
     let sequence = 0;
+    let activeController = null;
 
     function currentQuery() {
       const params = new URLSearchParams();
@@ -390,11 +404,16 @@
 
     async function refresh() {
       const mine = ++sequence;
+      if (activeController) {
+        activeController.abort();
+      }
+      activeController = typeof AbortController === "function" ? new AbortController() : null;
+      const signal = activeController ? activeController.signal : undefined;
       const params = currentQuery();
       tbody.classList.add("is-loading");
       tbody.setAttribute("aria-busy", "true");
       try {
-        const doc = await fetchFragment(rowsUrl + "?" + params.toString());
+        const doc = await fetchFragment(rowsUrl + "?" + params.toString(), signal);
         if (mine !== sequence) {
           return; // a newer request superseded this one
         }
@@ -403,10 +422,17 @@
         updateMatchingCount(rows);
         const qs = params.toString();
         window.history.replaceState(null, "", qs ? "/tickets?" + qs : "/tickets");
-      } catch (_err) {
-        // Keep the current rows; the form still submits normally without JS.
+      } catch (err) {
+        if (
+          (err && err.name === "AbortError") ||
+          (err && err.name === "SessionExpiredError")
+        ) {
+          return;
+        }
+        showToast("Unable to refresh ticket queue. Please retry or reload.");
       } finally {
         if (mine === sequence) {
+          activeController = null;
           tbody.classList.remove("is-loading");
           tbody.removeAttribute("aria-busy");
         }

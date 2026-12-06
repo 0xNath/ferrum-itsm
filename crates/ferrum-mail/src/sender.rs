@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use lettre::message::header::{InReplyTo, MessageId, References};
 use lettre::transport::smtp::authentication::Credentials;
@@ -8,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+/// Default network I/O timeout for outbound SMTP delivery.
+pub const DEFAULT_SMTP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Error)]
 pub enum MailError {
@@ -92,6 +97,33 @@ pub fn format_followup_message_id(ticket_id: Uuid, followup_id: Uuid, domain: &s
     format!("<ticket-{ticket_id}-followup-{followup_id}@{domain}>")
 }
 
+/// Validates that outbound email header fields contain no CR/LF header-injection characters.
+pub fn validate_outbound_email(email: &OutboundEmail) -> Result<(), MailError> {
+    let has_crlf = |s: &str| s.contains('\r') || s.contains('\n');
+    if has_crlf(&email.to) {
+        return Err(MailError::Send("invalid CR/LF in recipient header".into()));
+    }
+    if has_crlf(&email.subject) {
+        return Err(MailError::Send("invalid CR/LF in subject header".into()));
+    }
+    if has_crlf(&email.message_id) {
+        return Err(MailError::Send("invalid CR/LF in message_id header".into()));
+    }
+    if let Some(reply) = &email.in_reply_to
+        && has_crlf(reply)
+    {
+        return Err(MailError::Send(
+            "invalid CR/LF in in_reply_to header".into(),
+        ));
+    }
+    for reference in &email.references {
+        if has_crlf(reference) {
+            return Err(MailError::Send("invalid CR/LF in references header".into()));
+        }
+    }
+    Ok(())
+}
+
 /// Formats a ticket email subject with a threading tag `[#<number>]`.
 pub fn format_ticket_subject(ticket_number: i64, title: &str) -> String {
     let clean = title.replace(['\r', '\n'], " ");
@@ -119,7 +151,9 @@ impl SmtpSender {
             AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&config.host)
                 .map_err(|e| MailError::Config(e.to_string()))?
         };
-        builder = builder.port(config.port);
+        builder = builder
+            .port(config.port)
+            .timeout(Some(DEFAULT_SMTP_TIMEOUT));
         if let (Some(u), Some(p)) = (&config.username, &config.password)
             && !u.is_empty()
         {
@@ -135,6 +169,7 @@ impl SmtpSender {
 #[async_trait]
 impl MailSender for SmtpSender {
     async fn send(&self, email: &OutboundEmail) -> Result<(), MailError> {
+        validate_outbound_email(email)?;
         let mut builder = Message::builder()
             .from(
                 self.from
@@ -192,5 +227,60 @@ impl MailSender for MockMailSender {
     async fn send(&self, email: &OutboundEmail) -> Result<(), MailError> {
         self.sent.lock().await.push(email.clone());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_email() -> OutboundEmail {
+        OutboundEmail {
+            to: "user@example.org".into(),
+            subject: "[#1] VPN down".into(),
+            body: "Hello".into(),
+            message_id: "<ticket-1@ferrum.local>".into(),
+            in_reply_to: Some("<ticket-0@ferrum.local>".into()),
+            references: vec!["<ticket-0@ferrum.local>".into()],
+        }
+    }
+
+    #[test]
+    fn validate_outbound_email_blocks_crlf_header_injection() {
+        assert!(validate_outbound_email(&sample_email()).is_ok());
+
+        for mut bad in [
+            {
+                let mut e = sample_email();
+                e.to = "user@example.org\r\nBcc: evil@attacker.tld".into();
+                e
+            },
+            {
+                let mut e = sample_email();
+                e.subject = "Subject\nX-Injected: 1".into();
+                e
+            },
+            {
+                let mut e = sample_email();
+                e.message_id = "<id@a>\r\nBcc: evil@attacker.tld".into();
+                e
+            },
+            {
+                let mut e = sample_email();
+                e.in_reply_to = Some("<id@a>\nInjected: true".into());
+                e
+            },
+            {
+                let mut e = sample_email();
+                e.references = vec!["<ok@a>".into(), "<bad@a>\rInjected: 1".into()];
+                e
+            },
+        ] {
+            assert!(
+                validate_outbound_email(&bad).is_err(),
+                "expected CR/LF rejection for {bad:?}"
+            );
+            bad.to = "clean@example.org".into();
+        }
     }
 }

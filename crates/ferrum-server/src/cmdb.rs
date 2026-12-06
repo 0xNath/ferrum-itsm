@@ -93,6 +93,46 @@ pub struct ListCisQuery {
     pub criticality: Option<String>,
 }
 
+fn parse_optional_status(
+    raw: Option<&str>,
+    ignore_empty: bool,
+) -> Result<Option<CiStatus>, Response> {
+    let Some(s) = raw else {
+        return Ok(None);
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() && ignore_empty {
+        return Ok(None);
+    }
+    CiStatus::parse(trimmed).map(Some).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid status" })),
+        )
+            .into_response()
+    })
+}
+
+fn parse_optional_criticality(
+    raw: Option<&str>,
+    ignore_empty: bool,
+) -> Result<Option<Criticality>, Response> {
+    let Some(c) = raw else {
+        return Ok(None);
+    };
+    let trimmed = c.trim();
+    if trimmed.is_empty() && ignore_empty {
+        return Ok(None);
+    }
+    Criticality::parse(trimmed).map(Some).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid criticality" })),
+        )
+            .into_response()
+    })
+}
+
 pub async fn api_list_cis(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -108,10 +148,18 @@ pub async fn api_list_cis(
         )
             .into_response();
     };
+    let status = match parse_optional_status(q.status.as_deref(), true) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let criticality = match parse_optional_criticality(q.criticality.as_deref(), true) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
     let filter = CiListFilter {
         ci_type_slug: q.ci_type.filter(|s| !s.is_empty()),
-        status: q.status.as_deref().and_then(CiStatus::parse),
-        criticality: q.criticality.as_deref().and_then(Criticality::parse),
+        status,
+        criticality,
     };
     match state.cmdb.list_cis(&ctx, &filter).await {
         Ok(cis) => (StatusCode::OK, Json(cis)).into_response(),
@@ -152,16 +200,14 @@ pub async fn api_create_ci(
         )
             .into_response();
     };
-    let status = req
-        .status
-        .as_deref()
-        .and_then(CiStatus::parse)
-        .unwrap_or(CiStatus::Active);
-    let criticality = req
-        .criticality
-        .as_deref()
-        .and_then(Criticality::parse)
-        .unwrap_or(Criticality::Medium);
+    let status = match parse_optional_status(req.status.as_deref(), true) {
+        Ok(s) => s.unwrap_or(CiStatus::Active),
+        Err(resp) => return resp,
+    };
+    let criticality = match parse_optional_criticality(req.criticality.as_deref(), true) {
+        Ok(c) => c.unwrap_or(Criticality::Medium),
+        Err(resp) => return resp,
+    };
 
     let input = CreateCiInput {
         entity_id: req.entity_id,
@@ -223,31 +269,13 @@ pub async fn api_patch_ci(
         )
             .into_response();
     };
-    let status = match req.status.as_deref() {
-        Some(s) => match CiStatus::parse(s) {
-            Some(parsed) => Some(parsed),
-            None => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "invalid status" })),
-                )
-                    .into_response();
-            }
-        },
-        None => None,
+    let status = match parse_optional_status(req.status.as_deref(), false) {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
-    let criticality = match req.criticality.as_deref() {
-        Some(c) => match Criticality::parse(c) {
-            Some(parsed) => Some(parsed),
-            None => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "invalid criticality" })),
-                )
-                    .into_response();
-            }
-        },
-        None => None,
+    let criticality = match parse_optional_criticality(req.criticality.as_deref(), false) {
+        Ok(c) => c,
+        Err(resp) => return resp,
     };
     let patch = UpdateCiInput {
         name: req.name,

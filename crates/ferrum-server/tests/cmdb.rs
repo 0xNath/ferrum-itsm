@@ -329,3 +329,82 @@ async fn cmdb_rest_api_impact_ingest_hitl_and_ssr_ui() {
     .unwrap();
     assert_eq!(audit_json["valid"], true);
 }
+
+#[tokio::test]
+async fn cmdb_api_rejects_invalid_status_and_criticality_instead_of_silently_coercing() {
+    let (app, _state) = setup_app(true).await;
+    let admin_cookie = login_cookie(&app, "admin", "Admin1234!").await;
+
+    // Fetch a valid entity_id for POST /api/v1/cmdb/cis
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/cmdb/cis")
+                .header(header::COOKIE, &admin_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cis: Vec<Value> = serde_json::from_slice(
+        &axum::body::to_bytes(list_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let entity_id = cis[0]["entity_id"].as_str().unwrap();
+
+    // GET /api/v1/cmdb/cis with invalid status or criticality -> 400
+    for uri in [
+        "/api/v1/cmdb/cis?status=BogusStatus",
+        "/api/v1/cmdb/cis?criticality=ExtremeMax",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::COOKIE, &admin_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "expected 400 for {uri}"
+        );
+    }
+
+    // POST /api/v1/cmdb/cis with invalid status or criticality -> 400
+    for (field, bad_val) in [("status", "BogusStatus"), ("criticality", "ExtremeMax")] {
+        let mut body = json!({
+            "entity_id": entity_id,
+            "ci_type_slug": "server",
+            "name": "strict-validation-srv",
+            "external_key": "strict-validation-srv.fr.corp.local",
+            "attributes": { "environment": "prod" }
+        });
+        body[field] = json!(bad_val);
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/cmdb/cis")
+                    .header(header::COOKIE, &admin_cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "expected 400 when creating CI with invalid {field}={bad_val}"
+        );
+    }
+}
