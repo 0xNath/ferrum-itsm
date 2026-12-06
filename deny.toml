@@ -1,10 +1,15 @@
 [advisories]
 version = 2
 yanked = "warn"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is required by sqlx 0.8 and workspace crates until jiff/time migration or upstream sqlx replacement" },
+    { id = "RUSTSEC-2026-0459", reason = "sqlx-sqlite 0.8/0.9 pins libsqlite3-sys < 0.39; attack requires opening untrusted third-party DB+WAL pairs, whereas Ferrum owns its DB directory exclusively" },
+]
 
 [licenses]
 version = 2
 allow = [
+    "0BSD",
     "MIT",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
@@ -13,15 +18,14 @@ allow = [
     "ISC",
     "Unicode-3.0",
     "Zlib",
-    "MPL-2.0",
     "CDLA-Permissive-2.0",
-    "OpenSSL",
     "GPL-3.0-or-later",
 ]
 
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
