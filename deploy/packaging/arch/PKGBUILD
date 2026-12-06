@@ -1,6 +1,6 @@
 # Maintainer: Ferrum ITSM Maintainers <maintainers@ferrum-itsm.local>
 pkgname=ferrum-itsm
-pkgver=0.7.0
+pkgver=0.7.1
 pkgrel=1
 pkgdesc="KISS, memory-safe modular ITSM & CMDB server written in Rust"
 arch=('x86_64' 'aarch64')

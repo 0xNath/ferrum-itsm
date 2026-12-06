@@ -5,6 +5,12 @@ Versioning follows Semantic Versioning (`0.x.y` during initial development; `1.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-06
+
+### Fixed
+- **`Referrer-Policy` vs Same-Origin Form `POST` CSRF**: Changed `Referrer-Policy` from `no-referrer` to `same-origin` in `crates/ferrum-server/src/middleware.rs` so Chromium and other WHATWG-compliant browsers include the real `Origin` header on same-origin HTML `<form method="post">` submissions (such as `/login`) instead of `Origin: null`, while continuing to withhold referrer details on cross-origin requests and keeping `Origin: null` rejected by `csrf_guard` (with a regression test in `security_hardening.rs`).
+- **CI `cargo-deny` Workspace Paths**: Marked internal workspace crates `publish = false` in `crates/*/Cargo.toml` so `cargo-deny`'s `allow-wildcard-paths` check passes cleanly in CI.
+
 ## [0.7.0] - 2026-12-06
 
 ### Added

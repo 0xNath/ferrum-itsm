@@ -60,6 +60,9 @@ fi
 %config(noreplace) %attr(0640,root,root) %{_sysconfdir}/ferrum-itsm/config.toml
 
 %changelog
+* Sun Dec 06 2026 Ferrum ITSM Maintainers <maintainers@ferrum-itsm.local> - 0.7.1-1
+- Fix Referrer-Policy header (same-origin) so browser HTML form POSTs send Origin instead of null; mark workspace crates publish = false for cargo-deny.
+
 * Sun Dec 06 2026 Ferrum ITSM Maintainers <maintainers@ferrum-itsm.local> - 0.7.0-1
 - Release 0.7.0: security hardening, dual-DB performance indexes, live hybrid UX, backup verification, and dependency updates.
 
