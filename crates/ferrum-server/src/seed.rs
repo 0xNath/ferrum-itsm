@@ -434,6 +434,7 @@ pub async fn seed_demo(state: &AppState) -> Result<(), Box<dyn std::error::Error
                             "ThinkPad X1 Carbon Gen 12".into(),
                             "MacBook Pro 16 M4".into(),
                             "Dell UltraSharp 32 4K".into(),
+                            "USB-C Dock / Ethernet Adapter".into(),
                         ],
                         placeholder: None,
                     },

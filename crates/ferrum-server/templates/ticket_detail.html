@@ -4,6 +4,7 @@
 <div data-ws-room="ticket:{{ ticket.id }}">
   <div class="alert alert-warning hidden" id="collision-banner" role="status"></div>
   <div class="alert alert-info hidden" id="timeline-refresh-banner" role="status"></div>
+
   <div class="card">
     <p class="muted"><a href="/tickets">&larr; Back to Ticket Queue</a></p>
     <h1 class="card-title">#{{ ticket.number }} - {{ ticket.title }}</h1>
@@ -11,160 +12,252 @@
     <div class="ticket-meta-bar">
       <span class="badge">{{ ticket.kind }}</span>
       <span class="badge {% if ticket.priority.as_str() == "Critical" %}badge-critical{% else if ticket.priority.as_str() == "High" %}badge-high{% else if ticket.priority.as_str() == "Medium" %}badge-medium{% else %}badge-low{% endif %}">Priority: {{ ticket.priority }}</span>
-      <span class="badge {% if ticket.status.as_str() == "Resolved" || ticket.status.as_str() == "Closed" %}badge-resolved{% else if ticket.status.as_str() == "Pending" %}badge-high{% else if ticket.status.as_str() == "InProgress" || ticket.status.as_str() == "Assigned" %}badge-medium{% endif %}">Status: {{ ticket.status }}</span>
+      <span class="badge {% if ticket.status.as_str() == "Resolved" || ticket.status.as_str() == "Closed" %}badge-resolved{% else if ticket.status.as_str() == "Pending" %}badge-high{% else if ticket.status.as_str() == "InProgress" || ticket.status.as_str() == "Assigned" %}badge-medium{% else %}badge-low{% endif %}">Status: {{ ticket.status }}</span>
+      <span class="badge">Assignee: {{ assignee_name }}</span>
       <span class="badge mono">{{ ticket.entity_path }}</span>
-      <span class="badge mono">TTO SLA: {{ tto_sla }}</span>
-      <span class="badge mono">TTR SLA: {{ ttr_sla }}</span>
+      <span class="badge mono">TTO: {{ tto_sla }}</span>
+      <span class="badge mono">TTR: {{ ttr_sla }} (due {{ ttr_due_display }})</span>
     </div>
     <p class="ticket-description">{{ ticket.description }}</p>
-    <form class="status-form-inline" method="post" action="/tickets/{{ ticket.id }}/status">
-      <label class="form-label" for="status">Transition Status</label>
-      <select class="form-control" id="status" name="status">
-        <option value="New"{% if ticket.status.as_str() == "New" %} selected{% endif %}>New</option>
-        <option value="Assigned"{% if ticket.status.as_str() == "Assigned" %} selected{% endif %}>Assigned</option>
-        <option value="InProgress"{% if ticket.status.as_str() == "InProgress" %} selected{% endif %}>InProgress</option>
-        <option value="Pending"{% if ticket.status.as_str() == "Pending" %} selected{% endif %}>Pending</option>
-        <option value="Resolved"{% if ticket.status.as_str() == "Resolved" %} selected{% endif %}>Resolved</option>
-        <option value="Closed"{% if ticket.status.as_str() == "Closed" %} selected{% endif %}>Closed</option>
-      </select>
-      <button class="btn btn-primary" type="submit">Update Status</button>
-    </form>
   </div>
 
-  {% if cmdb_enabled %}
-  <div class="card impact-card">
-    <h2 class="card-title">Linked Configuration Items &amp; Business-Service Impact</h2>
-    {% if !impacted_services.is_empty() %}
-    <div class="pill-tabs">
-      <span class="badge badge-critical">Impact Score: {{ impact_score }} / 100</span>
-      {% for svc in impacted_services %}
-      <a class="badge badge-high" href="/cmdb/{{ svc.ci_id }}">Business Service: {{ svc.name }} ({{ svc.criticality }})</a>
-      {% endfor %}
-    </div>
-    {% endif %}
-    {% if linked_cis.is_empty() %}
-    <p class="muted">No CIs linked to this ticket yet.</p>
-    {% else %}
-    <ul>
-      {% for ci in linked_cis %}
-      <li>
-        <a href="/cmdb/{{ ci.id }}"><strong>{{ ci.name }}</strong></a>
-        <span class="badge">{{ ci.ci_type_slug }}</span>
-        <span class="badge badge-high">{{ ci.criticality }}</span>
-        <span class="mono muted">({{ ci.external_key }})</span>
-      </li>
-      {% endfor %}
-    </ul>
-    {% endif %}
-    {% if !available_cis.is_empty() %}
-    <form class="toolbar" method="post" action="/tickets/{{ ticket.id }}/cis">
-      <select class="form-control" name="ci_id" aria-label="Configuration item to link" required>
-        {% for ci in available_cis %}
-        <option value="{{ ci.id }}">{{ ci.name }} ({{ ci.ci_type_slug }} - {{ ci.criticality }})</option>
-        {% endfor %}
-      </select>
-      <button class="btn btn-primary" type="submit">Link CI</button>
-    </form>
-    {% endif %}
-  </div>
-  {% endif %}
-
-  {% if ai_enabled %}
-  <div class="card copilot-card" id="ai-copilot-panel" data-ticket-id="{{ ticket.id }}" data-entity-id="{{ ticket.entity_id }}">
-    <div class="wf-header">
-      <div>
-        <h2 class="card-title">Sovereign AI Copilot (ACL-Before-LLM RAG)</h2>
-        <p class="muted">Grounded strictly on Knowledge Base articles authorized for your role and entity. All invocations are logged to the FinOps ledger and SHA-256 audit chain.</p>
-      </div>
-      <div class="inline-actions" id="ai-copilot-badges"></div>
-    </div>
-    <div class="inline-actions copilot-actions">
-      <button class="btn btn-primary btn-sm" type="button" data-ai-action="summarize_ticket">Summarize Ticket</button>
-      <button class="btn btn-secondary btn-sm" type="button" data-ai-action="draft_reply">Draft Reply</button>
-      <button class="btn btn-secondary btn-sm" type="button" data-ai-action="auto_triage">Auto-Triage</button>
-      <button class="btn btn-secondary btn-sm" type="button" data-ai-action="generate_kb_draft">Generate KB Draft</button>
-    </div>
-    <div class="copilot-output-box" id="ai-copilot-output">Select an action above to invoke the Sovereign AI Copilot.</div>
-    <div class="copilot-citations" id="ai-copilot-citations"></div>
-  </div>
-  {% endif %}
-
-  <section class="card" aria-labelledby="ticket-timeline-heading">
-    <h2 class="card-title" id="ticket-timeline-heading">Live Timeline</h2>
-    <ul id="live-events" class="live-events-list"></ul>
-    <div id="ticket-followups-list" aria-live="polite">
-      {% if followups.is_empty() %}
-      <p class="muted">No followups recorded yet.</p>
-      {% else %}
-      {% for f in followups %}
-      <div class="followup {% if f.is_private %}followup-private{% endif %}">
-        <div class="followup-meta">
-          <strong>{{ f.author_name }}</strong> at {{ f.created_at }}
-          {% if f.is_private %}
-          <span class="badge badge-private">Private</span>
+  <div class="ticket-workbench">
+    <div class="ticket-main-col">
+      <section class="card" aria-labelledby="ticket-timeline-heading">
+        <h2 class="card-title" id="ticket-timeline-heading">Live Timeline</h2>
+        <ul id="live-events" class="live-events-list"></ul>
+        <div id="ticket-followups-list" aria-live="polite">
+          {% if followups.is_empty() %}
+          <p class="muted">No followups recorded yet.</p>
+          {% else %}
+          {% for f in followups %}
+          <div class="followup {% if f.is_private %}followup-private{% endif %}">
+            <div class="followup-meta">
+              <strong>{{ f.author_name }}</strong> at {{ f.created_at }}
+              {% if f.is_private %}
+              <span class="badge badge-private">Private</span>
+              {% endif %}
+            </div>
+            <div>{{ f.body }}</div>
+          </div>
+          {% endfor %}
           {% endif %}
         </div>
-        <div>{{ f.body }}</div>
-      </div>
-      {% endfor %}
-      {% endif %}
+      </section>
+
+      <section class="card" aria-labelledby="ticket-followup-form-heading">
+        <h2 class="card-title" id="ticket-followup-form-heading">Add Followup</h2>
+        <form method="post" action="/tickets/{{ ticket.id }}/followups">
+          <div class="form-group">
+            <label class="form-label" for="body">Message</label>
+            <textarea class="form-control" id="body" name="body" rows="4" required></textarea>
+          </div>
+          {% if can_read_private %}
+          <div class="form-group">
+            <label class="checkbox-inline">
+              <input type="checkbox" name="is_private" value="true">
+              Private internal technician note
+            </label>
+          </div>
+          {% endif %}
+          <button class="btn btn-primary" type="submit">Post Followup</button>
+        </form>
+      </section>
+
+      <section class="card" aria-labelledby="ticket-attachments-heading">
+        <h2 class="card-title" id="ticket-attachments-heading">Attachments</h2>
+        {% if attachments.is_empty() %}
+        <p class="muted">No attachments yet.</p>
+        {% else %}
+        <ul>
+          {% for a in attachments %}
+          <li>
+            <a href="/attachments/{{ a.id }}">{{ a.filename }}</a>
+            <span class="muted">({{ a.size_bytes }} bytes, {{ a.content_type }})</span>
+            {% if a.is_private %}
+            <span class="badge badge-private">Private</span>
+            {% endif %}
+            {% if a.redacted_count > 0 %}
+            <span class="badge">SecretGuard redacted: {{ a.redacted_count }}</span>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        <form method="post" action="/tickets/{{ ticket.id }}/attachments" enctype="multipart/form-data">
+          <div class="form-group file-dropzone">
+            <label class="form-label" for="file">Upload File</label>
+            <input class="form-control" id="file" name="file" type="file" required>
+          </div>
+          {% if can_read_private %}
+          <div class="form-group">
+            <label class="checkbox-inline">
+              <input type="checkbox" name="is_private" value="true">
+              Private internal attachment
+            </label>
+          </div>
+          {% endif %}
+          <button class="btn btn-primary" type="submit">Upload Attachment</button>
+        </form>
+      </section>
     </div>
-  </section>
 
-  <section class="card" aria-labelledby="ticket-followup-form-heading">
-    <h2 class="card-title" id="ticket-followup-form-heading">Add Followup</h2>
-    <form method="post" action="/tickets/{{ ticket.id }}/followups">
-      <div class="form-group">
-        <label class="form-label" for="body">Message</label>
-        <textarea class="form-control" id="body" name="body" rows="3" required></textarea>
+    <aside class="ticket-side-col" aria-label="Ticket triage controls">
+      <div class="card">
+        <h2 class="card-title">Status &amp; Ownership</h2>
+        <form class="status-form-inline" method="post" action="/tickets/{{ ticket.id }}/status">
+          <label class="form-label" for="status">Transition Status</label>
+          <select class="form-control" id="status" name="status">
+            <option value="New"{% if ticket.status.as_str() == "New" %} selected{% endif %}>New</option>
+            <option value="Assigned"{% if ticket.status.as_str() == "Assigned" %} selected{% endif %}>Assigned</option>
+            <option value="InProgress"{% if ticket.status.as_str() == "InProgress" %} selected{% endif %}>InProgress</option>
+            <option value="Pending"{% if ticket.status.as_str() == "Pending" %} selected{% endif %}>Pending</option>
+            <option value="Resolved"{% if ticket.status.as_str() == "Resolved" %} selected{% endif %}>Resolved</option>
+            <option value="Closed"{% if ticket.status.as_str() == "Closed" %} selected{% endif %}>Closed</option>
+          </select>
+          <button class="btn btn-primary btn-sm" type="submit">Update Status</button>
+        </form>
+
+        {% if can_assign %}
+        <div class="ticket-triage-divider">
+          <div class="inline-actions">
+            {% if assignee_id != current_user_id %}
+            <form method="post" action="/tickets/{{ ticket.id }}/assign">
+              <input type="hidden" name="assignee_id" value="me">
+              <button class="btn btn-secondary btn-sm" type="submit" id="assign-to-me-btn">Assign to me</button>
+            </form>
+            {% endif %}
+            {% if !assignee_id.is_empty() %}
+            <form method="post" action="/tickets/{{ ticket.id }}/assign">
+              <input type="hidden" name="assignee_id" value="">
+              <button class="btn btn-secondary btn-sm" type="submit" id="unassign-btn">Unassign</button>
+            </form>
+            {% endif %}
+          </div>
+          <form class="status-form-inline" method="post" action="/tickets/{{ ticket.id }}/assign">
+            <label class="form-label" for="assignee_id">Assignee</label>
+            <select class="form-control" id="assignee_id" name="assignee_id">
+              <option value="">Unassigned</option>
+              {% for u in assignable_users %}
+              <option value="{{ u.id }}"{% if u.id == assignee_id %} selected{% endif %}>{{ u.label }}</option>
+              {% endfor %}
+            </select>
+            <button class="btn btn-primary btn-sm" type="submit">Save Assignee</button>
+          </form>
+        </div>
+        {% endif %}
+
+        {% if can_write %}
+        <details class="ticket-edit-details">
+          <summary>Edit Ticket Properties (Impact / Urgency / Title)</summary>
+          <form method="post" action="/tickets/{{ ticket.id }}/details">
+            <div class="form-group">
+              <label class="form-label" for="edit-kind">Kind</label>
+              <select class="form-control" id="edit-kind" name="kind">
+                <option value="Incident"{% if ticket.kind.as_str() == "Incident" %} selected{% endif %}>Incident</option>
+                <option value="Request"{% if ticket.kind.as_str() == "Request" %} selected{% endif %}>Request</option>
+                <option value="Change"{% if ticket.kind.as_str() == "Change" %} selected{% endif %}>Change</option>
+              </select>
+            </div>
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label" for="edit-impact">Impact</label>
+                <select class="form-control" id="edit-impact" name="impact">
+                  <option value="Low"{% if ticket.impact.as_str() == "Low" %} selected{% endif %}>Low</option>
+                  <option value="Medium"{% if ticket.impact.as_str() == "Medium" %} selected{% endif %}>Medium</option>
+                  <option value="High"{% if ticket.impact.as_str() == "High" %} selected{% endif %}>High</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="edit-urgency">Urgency</label>
+                <select class="form-control" id="edit-urgency" name="urgency">
+                  <option value="Low"{% if ticket.urgency.as_str() == "Low" %} selected{% endif %}>Low</option>
+                  <option value="Medium"{% if ticket.urgency.as_str() == "Medium" %} selected{% endif %}>Medium</option>
+                  <option value="High"{% if ticket.urgency.as_str() == "High" %} selected{% endif %}>High</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="edit-title">Title</label>
+              <input class="form-control" id="edit-title" name="title" type="text" value="{{ ticket.title }}" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="edit-description">Description</label>
+              <textarea class="form-control" id="edit-description" name="description" rows="3">{{ ticket.description }}</textarea>
+            </div>
+            <button class="btn btn-primary btn-sm" type="submit">Save Properties</button>
+          </form>
+        </details>
+        {% endif %}
       </div>
-      {% if can_read_private %}
-      <div class="form-group">
-        <label class="checkbox-inline">
-          <input type="checkbox" name="is_private" value="true">
-          Private internal technician note
-        </label>
+
+      {% if cmdb_enabled %}
+      <div class="card impact-card">
+        <h2 class="card-title">Linked CMDB CIs</h2>
+        {% if !impacted_services.is_empty() %}
+        <div class="pill-tabs">
+          <span class="badge badge-critical">Impact Score: {{ impact_score }} / 100</span>
+          {% for svc in impacted_services %}
+          <a class="badge badge-high" href="/cmdb/{{ svc.ci_id }}">{{ svc.name }} ({{ svc.criticality }})</a>
+          {% endfor %}
+        </div>
+        {% endif %}
+        {% if linked_cis.is_empty() %}
+        <p class="muted">No CIs linked to this ticket yet.</p>
+        {% else %}
+        <ul class="linked-ci-list">
+          {% for ci in linked_cis %}
+          <li class="linked-ci-row">
+            <span>
+              <a href="/cmdb/{{ ci.id }}"><strong>{{ ci.name }}</strong></a>
+              <span class="badge">{{ ci.ci_type_slug }}</span>
+              <span class="badge badge-high">{{ ci.criticality }}</span>
+            </span>
+            {% if can_write %}
+            <form method="post" action="/tickets/{{ ticket.id }}/cis/{{ ci.id }}/unlink">
+              <button class="btn btn-secondary btn-sm" type="submit">Unlink</button>
+            </form>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        {% if !available_cis.is_empty() %}
+        <form class="toolbar" method="post" action="/tickets/{{ ticket.id }}/cis">
+          <select class="form-control" name="ci_id" aria-label="Configuration item to link" required>
+            {% for ci in available_cis %}
+            <option value="{{ ci.id }}">{{ ci.name }} ({{ ci.ci_type_slug }} - {{ ci.criticality }})</option>
+            {% endfor %}
+          </select>
+          <button class="btn btn-primary btn-sm" type="submit">Link CI</button>
+        </form>
+        {% endif %}
       </div>
       {% endif %}
-      <button class="btn btn-primary" type="submit">Post Followup</button>
-    </form>
-  </section>
 
-  <section class="card" aria-labelledby="ticket-attachments-heading">
-    <h2 class="card-title" id="ticket-attachments-heading">Attachments</h2>
-    {% if attachments.is_empty() %}
-    <p class="muted">No attachments yet.</p>
-    {% else %}
-    <ul>
-      {% for a in attachments %}
-      <li>
-        <a href="/attachments/{{ a.id }}">{{ a.filename }}</a>
-        <span class="muted">({{ a.size_bytes }} bytes, {{ a.content_type }})</span>
-        {% if a.is_private %}
-        <span class="badge badge-private">Private</span>
-        {% endif %}
-        {% if a.redacted_count > 0 %}
-        <span class="badge">SecretGuard redacted: {{ a.redacted_count }}</span>
-        {% endif %}
-      </li>
-      {% endfor %}
-    </ul>
-    {% endif %}
-    <form method="post" action="/tickets/{{ ticket.id }}/attachments" enctype="multipart/form-data">
-      <div class="form-group">
-        <label class="form-label" for="file">Upload File</label>
-        <input class="form-control" id="file" name="file" type="file" required>
-      </div>
-      {% if can_read_private %}
-      <div class="form-group">
-        <label class="checkbox-inline">
-          <input type="checkbox" name="is_private" value="true">
-          Private internal attachment
-        </label>
+      {% if ai_enabled %}
+      <div class="card copilot-card" id="ai-copilot-panel" data-ticket-id="{{ ticket.id }}" data-entity-id="{{ ticket.entity_id }}">
+        <div class="wf-header">
+          <div>
+            <h2 class="card-title">Sovereign AI Copilot</h2>
+            <p class="muted">ACL-grounded RAG on authorized Knowledge Base articles.</p>
+          </div>
+          <div class="inline-actions" id="ai-copilot-badges"></div>
+        </div>
+        <div class="inline-actions copilot-actions">
+          <button class="btn btn-secondary btn-sm" type="button" data-ai-action="summarize_ticket" aria-pressed="false">Summarize</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-ai-action="draft_reply" aria-pressed="false">Draft Reply</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-ai-action="auto_triage" aria-pressed="false">Auto-Triage</button>
+          <button class="btn btn-secondary btn-sm" type="button" data-ai-action="generate_kb_draft" aria-pressed="false">KB Draft</button>
+        </div>
+        <div class="copilot-output-box" id="ai-copilot-output">Select an action above to invoke the Sovereign AI Copilot.</div>
+        <div class="inline-actions hidden" id="ai-copilot-insert-row">
+          <button class="btn btn-secondary btn-sm" type="button" id="ai-copilot-insert-btn">Insert into Followup</button>
+        </div>
+        <div class="copilot-citations" id="ai-copilot-citations"></div>
       </div>
       {% endif %}
-      <button class="btn btn-primary" type="submit">Upload Attachment</button>
-    </form>
-  </section>
+    </aside>
+  </div>
 </div>
 {% endblock %}

@@ -985,6 +985,11 @@ where
             .await?
             .ok_or_else(|| WorkflowError::NotFound(format!("entity {}", input.entity_id)))?;
         ctx.require(Permission::WorkflowManage, &entity.path)?;
+        if input.name.trim().is_empty() {
+            return Err(WorkflowError::Invalid(
+                "freeze window name must not be empty".into(),
+            ));
+        }
         if input.ends_at <= input.starts_at {
             return Err(WorkflowError::Invalid(
                 "freeze window ends_at must be after starts_at".into(),
@@ -1004,7 +1009,61 @@ where
             created_at: now,
         };
         self.repo.create_freeze_window(&fw_to_record(&fw)).await?;
+        self.repo
+            .append_audit(NewAuditEntry {
+                actor_id: Some(ctx.user_id),
+                entity_path: entity.path.as_str().to_string(),
+                action: "workflow.freeze_window_created".into(),
+                target_type: "freeze_window".into(),
+                target_id: fw.id.to_string(),
+                payload_json: json!({
+                    "name": fw.name,
+                    "enforcement": fw.enforcement.as_str(),
+                    "starts_at": fw.starts_at.to_rfc3339(),
+                    "ends_at": fw.ends_at.to_rfc3339(),
+                })
+                .to_string(),
+                created_at: now,
+            })
+            .await?;
         Ok(fw)
+    }
+
+    pub async fn cancel_freeze_window(
+        &self,
+        ctx: &AuthorizedContext,
+        id: Uuid,
+    ) -> Result<(), WorkflowError> {
+        if !ctx.can_anywhere(Permission::WorkflowManage) {
+            return Err(WorkflowError::Authz(AuthzError::Forbidden {
+                permission: Permission::WorkflowManage,
+                entity_path: "/root/".into(),
+            }));
+        }
+        let rec = self
+            .repo
+            .get_freeze_window(id)
+            .await?
+            .ok_or_else(|| WorkflowError::NotFound(format!("freeze window {id}")))?;
+        let entity_path = EntityPath::parse(&rec.entity_path)
+            .map_err(|e| WorkflowError::Invalid(e.to_string()))?;
+        ctx.require(Permission::WorkflowManage, &entity_path)?;
+
+        if self.repo.delete_freeze_window(id).await? {
+            let now = Utc::now();
+            self.repo
+                .append_audit(NewAuditEntry {
+                    actor_id: Some(ctx.user_id),
+                    entity_path: rec.entity_path.clone(),
+                    action: "workflow.freeze_window_cancelled".into(),
+                    target_type: "freeze_window".into(),
+                    target_id: id.to_string(),
+                    payload_json: json!({ "name": rec.name }).to_string(),
+                    created_at: now,
+                })
+                .await?;
+        }
+        Ok(())
     }
 
     pub async fn list_freeze_windows(

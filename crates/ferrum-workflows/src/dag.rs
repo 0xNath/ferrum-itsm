@@ -501,7 +501,7 @@ pub fn builtin_templates(entity_id: Uuid, entity_path: EntityPath) -> Vec<Workfl
                     escalate_to_role: Some("admin".into()),
                     allow_self_approval: false,
                 },
-                x: 730,
+                x: 765,
                 y: 35,
             },
             WorkflowNode {
@@ -515,14 +515,14 @@ pub fn builtin_templates(entity_id: Uuid, entity_path: EntityPath) -> Vec<Workfl
                     escalate_to_role: Some("admin".into()),
                     allow_self_approval: false,
                 },
-                x: 730,
+                x: 765,
                 y: 145,
             },
             WorkflowNode {
                 id: "join_cab".into(),
                 label: "Join Quorum (2)".into(),
                 kind: NodeKind::ParallelJoin { quorum: 2 },
-                x: 915,
+                x: 955,
                 y: 90,
             },
             WorkflowNode {
@@ -533,7 +533,7 @@ pub fn builtin_templates(entity_id: Uuid, entity_path: EntityPath) -> Vec<Workfl
                     action_name: "trigger_n8n_deploy".into(),
                     require_hitl: true,
                 },
-                x: 1085,
+                x: 1135,
                 y: 165,
             },
             WorkflowNode {
@@ -542,7 +542,7 @@ pub fn builtin_templates(entity_id: Uuid, entity_path: EntityPath) -> Vec<Workfl
                 kind: NodeKind::End {
                     outcome: EndOutcome::Approved,
                 },
-                x: 1265,
+                x: 1320,
                 y: 125,
             },
             WorkflowNode {
@@ -551,7 +551,7 @@ pub fn builtin_templates(entity_id: Uuid, entity_path: EntityPath) -> Vec<Workfl
                 kind: NodeKind::End {
                     outcome: EndOutcome::Rejected,
                 },
-                x: 1265,
+                x: 1320,
                 y: 245,
             },
         ],

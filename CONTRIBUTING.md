@@ -5,7 +5,7 @@ Thank you for your interest in contributing! Ferrum ITSM prioritizes **quality, 
 ## Development Setup
 
 Requirements:
-- Rust `1.85+` (edition 2024) with `rustfmt` and `clippy`
+- Rust `1.89+` (edition 2024) with `rustfmt` and `clippy`
 - Optional: PostgreSQL 16+ for dual-DB integration tests
 
 Run locally with SQLite + demo data:

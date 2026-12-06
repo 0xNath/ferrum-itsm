@@ -21,8 +21,17 @@
 </div>
 
 <section class="card" aria-labelledby="cmdb-items-heading">
-  <h1 class="card-title" id="cmdb-items-heading">Configuration Items (CMDB Explorer)</h1>
+  <div class="wf-header">
+    <h1 class="card-title" id="cmdb-items-heading">Configuration Items (CMDB Explorer)</h1>
+  </div>
   <form class="toolbar" method="get" action="/cmdb">
+    <input class="form-control" type="search" name="q" value="{{ filter_q }}" placeholder="Search name, external key, or type..." aria-label="Search configuration items">
+    <select class="form-control" name="entity" aria-label="Entity">
+      <option value="">All Entities</option>
+      {% for e in readable_entities %}
+      <option value="{{ e.path }}" {% if filter_entity == e.path.as_str() %}selected{% endif %}>{{ e.name }} ({{ e.path }})</option>
+      {% endfor %}
+    </select>
     <select class="form-control" name="ci_type" aria-label="CI Type">
       <option value="">All CI Types</option>
       {% for t in ci_types %}
@@ -46,6 +55,65 @@
     <button class="btn btn-primary" type="submit">Filter</button>
     <a class="btn btn-secondary" href="/cmdb">Reset</a>
   </form>
+
+  {% if can_write && !writable_entities.is_empty() %}
+  <details class="cmdb-create-drawer">
+    <summary class="btn btn-primary btn-sm">+ New Configuration Item</summary>
+    <form class="cmdb-create-form" method="post" action="/cmdb">
+      <div class="grid-3">
+        <div class="form-group">
+          <label class="form-label" for="ci-entity">Entity Scope</label>
+          <select class="form-control" id="ci-entity" name="entity_id" required>
+            {% for e in writable_entities %}
+            <option value="{{ e.id }}">{{ e.name }} ({{ e.path }})</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="ci-type">CI Type</label>
+          <select class="form-control" id="ci-type" name="ci_type_slug" required>
+            {% for t in ci_types %}
+            <option value="{{ t }}">{{ t }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="ci-name">CI Name</label>
+          <input class="form-control" id="ci-name" name="name" type="text" placeholder="par-edge-fw-02" required>
+        </div>
+      </div>
+      <div class="grid-3">
+        <div class="form-group">
+          <label class="form-label" for="ci-key">External Key</label>
+          <input class="form-control" id="ci-key" name="external_key" type="text" placeholder="host-par-edge-fw-02" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="ci-crit">Criticality</label>
+          <select class="form-control" id="ci-crit" name="criticality">
+            <option value="Critical">Critical</option>
+            <option value="High">High</option>
+            <option value="Medium" selected>Medium</option>
+            <option value="Low">Low</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="ci-status">Status</label>
+          <select class="form-control" id="ci-status" name="status">
+            <option value="Active" selected>Active</option>
+            <option value="Maintenance">Maintenance</option>
+            <option value="Retired">Retired</option>
+            <option value="ShadowIt">ShadowIt</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="ci-attrs">Attributes (JSON object, optional)</label>
+        <input class="form-control mono" id="ci-attrs" name="attributes_json" type="text" placeholder="{&quot;owner_team&quot;:&quot;NetOps&quot;,&quot;tier&quot;:1}">
+      </div>
+      <button class="btn btn-primary" type="submit">Create CI</button>
+    </form>
+  </details>
+  {% endif %}
 
   <div class="table-wrap">
     <table class="table">

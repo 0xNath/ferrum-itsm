@@ -12,13 +12,13 @@ use ferrum_cmdb::{
     CiRelationDetail, CiStatus, CmdbError, CreateCiInput, Criticality, ImpactedService,
     ReconcileDecision, RelationKind, UpdateCiInput, verify_agent_signature,
 };
-use ferrum_core::{ModuleId, Permission};
-use ferrum_db::TicketRepo;
+use ferrum_core::{Entity, ModuleId, Permission};
+use ferrum_db::{EntityRepo, TicketRepo};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::state::{AppState, is_technician};
+use crate::state::{AppState, NavCaps, is_technician};
 
 fn ensure_cmdb_enabled(state: &AppState) -> Result<(), Response> {
     if !state.modules.is_enabled(ModuleId::Cmdb) {
@@ -52,6 +52,7 @@ fn cmdb_err_response(err: CmdbError) -> Response {
         CmdbError::CiNotFound
         | CmdbError::EntityNotFound
         | CmdbError::TicketNotFound
+        | CmdbError::RelationNotFound
         | CmdbError::FindingNotFound => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": err.to_string() })),
@@ -91,6 +92,10 @@ pub struct ListCisQuery {
     pub status: Option<String>,
     #[serde(default)]
     pub criticality: Option<String>,
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub entity: Option<String>,
 }
 
 fn parse_optional_status(
@@ -160,6 +165,8 @@ pub async fn api_list_cis(
         ci_type_slug: q.ci_type.filter(|s| !s.is_empty()),
         status,
         criticality,
+        q: q.q.filter(|s| !s.trim().is_empty()),
+        entity_path: q.entity.filter(|s| !s.trim().is_empty()),
     };
     match state.cmdb.list_cis(&ctx, &filter).await {
         Ok(cis) => (StatusCode::OK, Json(cis)).into_response(),
@@ -324,6 +331,27 @@ pub async fn api_create_relation(
         .await
     {
         Ok(rel) => (StatusCode::CREATED, Json(rel)).into_response(),
+        Err(err) => cmdb_err_response(err),
+    }
+}
+
+pub async fn api_delete_relation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    if let Err(resp) = ensure_cmdb_enabled(&state) {
+        return resp;
+    }
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    };
+    match state.cmdb.remove_relation(&ctx, id).await {
+        Ok(()) => (StatusCode::OK, Json(json!({ "deleted": true }))).into_response(),
         Err(err) => cmdb_err_response(err),
     }
 }
@@ -507,6 +535,31 @@ pub async fn api_link_ticket_ci(
     }
 }
 
+pub async fn api_unlink_ticket_ci(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((ticket_id, ci_id)): Path<(Uuid, Uuid)>,
+) -> Response {
+    if let Err(resp) = ensure_cmdb_enabled(&state) {
+        return resp;
+    }
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    };
+    match state
+        .cmdb
+        .unlink_ci_from_ticket(&ctx, ticket_id, ci_id)
+        .await
+    {
+        Ok(report) => (StatusCode::OK, Json(report)).into_response(),
+        Err(err) => cmdb_err_response(err),
+    }
+}
+
 // --- Native Tabler SSR UI ---
 
 struct CiRowView {
@@ -538,6 +591,7 @@ struct DriftRowView {
 #[derive(Template)]
 #[template(path = "cmdb.html")]
 struct CmdbExplorerTemplate {
+    nav: NavCaps,
     total_cis: usize,
     business_services: usize,
     open_drift_count: usize,
@@ -545,7 +599,12 @@ struct CmdbExplorerTemplate {
     filter_type: String,
     filter_criticality: String,
     filter_status: String,
+    filter_q: String,
+    filter_entity: String,
     ci_types: Vec<String>,
+    readable_entities: Vec<Entity>,
+    writable_entities: Vec<Entity>,
+    can_write: bool,
     cis: Vec<CiRowView>,
     drift_findings: Vec<DriftRowView>,
     can_reconcile: bool,
@@ -565,9 +624,17 @@ struct LinkedTicketView {
     priority: String,
 }
 
+struct PeerCiOption {
+    id: Uuid,
+    name: String,
+    ci_type_slug: String,
+    entity_path: String,
+}
+
 #[derive(Template)]
 #[template(path = "cmdb_detail.html")]
 struct CmdbDetailTemplate {
+    nav: NavCaps,
     ci_id: Uuid,
     name: String,
     ci_type_slug: String,
@@ -578,6 +645,9 @@ struct CmdbDetailTemplate {
     criticality: String,
     crit_class: String,
     last_seen: String,
+    can_write: bool,
+    attributes_json_pretty: String,
+    peer_cis: Vec<PeerCiOption>,
     attributes: Vec<AttrPair>,
     upstream: Vec<CiRelationDetail>,
     downstream: Vec<CiRelationDetail>,
@@ -586,6 +656,7 @@ struct CmdbDetailTemplate {
     highest_crit_class: String,
     impacted_services: Vec<ImpactedService>,
     dependency_paths: Vec<String>,
+    dependency_graph_json: String,
     linked_tickets: Vec<LinkedTicketView>,
 }
 
@@ -692,12 +763,32 @@ pub async fn cmdb_explorer_page(
     let filter_type_slug = q.ci_type.clone().filter(|s| !s.is_empty());
     let filter_status_val = q.status.as_deref().and_then(CiStatus::parse);
     let filter_crit_val = q.criticality.as_deref().and_then(Criticality::parse);
+    let filter_q_norm =
+        q.q.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+    let filter_entity_prefix = q
+        .entity
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|raw| ferrum_core::EntityPath::parse(raw).ok());
+
     let filtered = all_cis.into_iter().filter(|c| {
         filter_type_slug
             .as_deref()
             .is_none_or(|slug| c.ci_type_slug == slug)
             && filter_status_val.is_none_or(|st| c.status == st)
             && filter_crit_val.is_none_or(|cr| c.criticality == cr)
+            && filter_entity_prefix
+                .as_ref()
+                .is_none_or(|ep| c.entity_path.as_str().starts_with(ep.as_str()))
+            && filter_q_norm.as_deref().is_none_or(|needle| {
+                c.name.to_lowercase().contains(needle)
+                    || c.external_key.to_lowercase().contains(needle)
+                    || c.ci_type_slug.to_lowercase().contains(needle)
+            })
     });
     let ci_types = state
         .cmdb
@@ -707,6 +798,18 @@ pub async fn cmdb_explorer_page(
         .into_iter()
         .map(|t| t.slug)
         .collect();
+
+    let all_entities = state.db.list_entities().await.unwrap_or_default();
+    let readable_entities: Vec<Entity> = all_entities
+        .iter()
+        .filter(|e| ctx.can(Permission::CmdbRead, &e.path))
+        .cloned()
+        .collect();
+    let writable_entities: Vec<Entity> = all_entities
+        .into_iter()
+        .filter(|e| ctx.can(Permission::CmdbWrite, &e.path))
+        .collect();
+    let can_write = !writable_entities.is_empty();
 
     let cis = filtered
         .map(|c| CiRowView {
@@ -743,6 +846,7 @@ pub async fn cmdb_explorer_page(
         .collect();
 
     render_template(&CmdbExplorerTemplate {
+        nav: NavCaps::from_ctx(&ctx),
         total_cis,
         business_services,
         open_drift_count,
@@ -750,7 +854,12 @@ pub async fn cmdb_explorer_page(
         filter_type: q.ci_type.unwrap_or_default(),
         filter_criticality: q.criticality.unwrap_or_default(),
         filter_status: q.status.unwrap_or_default(),
+        filter_q: q.q.unwrap_or_default(),
+        filter_entity: q.entity.unwrap_or_default(),
         ci_types,
+        readable_entities,
+        writable_entities,
+        can_write,
         cis,
         drift_findings,
         can_reconcile: ctx.can_anywhere(Permission::CmdbReconcile),
@@ -862,8 +971,54 @@ pub async fn cmdb_detail_page(
         .iter()
         .map(|p| p.join(" -> "))
         .collect();
+    let can_write = ctx.can(Permission::CmdbWrite, &ci.entity_path);
+    let attributes_json_pretty =
+        serde_json::to_string_pretty(&ci.attributes).unwrap_or_else(|_| "{}".into());
+    let peer_cis = if can_write {
+        state
+            .cmdb
+            .list_cis(&ctx, &CiListFilter::default())
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|peer| peer.id != ci.id && ctx.can(Permission::CmdbWrite, &peer.entity_path))
+            .map(|peer| PeerCiOption {
+                id: peer.id,
+                name: peer.name,
+                ci_type_slug: peer.ci_type_slug,
+                entity_path: peer.entity_path.as_str().to_string(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let graph_json = json!({
+        "center": {
+            "id": ci.id,
+            "name": ci.name,
+            "ci_type_slug": ci.ci_type_slug,
+            "criticality": ci.criticality.to_string(),
+        },
+        "upstream": upstream.iter().map(|r| json!({
+            "id": r.peer_ci_id,
+            "name": r.peer_name,
+            "type_slug": r.peer_type_slug,
+            "criticality": r.peer_criticality.to_string(),
+            "relation": r.relation_kind.as_str(),
+        })).collect::<Vec<_>>(),
+        "downstream": downstream.iter().map(|r| json!({
+            "id": r.peer_ci_id,
+            "name": r.peer_name,
+            "type_slug": r.peer_type_slug,
+            "criticality": r.peer_criticality.to_string(),
+            "relation": r.relation_kind.as_str(),
+        })).collect::<Vec<_>>(),
+    })
+    .to_string();
 
     render_template(&CmdbDetailTemplate {
+        nav: NavCaps::from_ctx(&ctx),
         ci_id: ci.id,
         name: ci.name,
         ci_type_slug: ci.ci_type_slug,
@@ -877,6 +1032,9 @@ pub async fn cmdb_detail_page(
             .last_seen_at
             .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
             .unwrap_or_else(|| "Never".into()),
+        can_write,
+        attributes_json_pretty,
+        peer_cis,
         attributes,
         upstream,
         downstream,
@@ -885,8 +1043,210 @@ pub async fn cmdb_detail_page(
         highest_crit_class: crit_badge_class(impact.highest_criticality),
         impacted_services: impact.impacted_business_services,
         dependency_paths,
+        dependency_graph_json: graph_json,
         linked_tickets,
     })
+}
+
+fn parse_attributes_object(raw: &str) -> Result<Value, Response> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(json!({}));
+    }
+    let parsed: Value = serde_json::from_str(trimmed).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("invalid attributes JSON: {e}"),
+        )
+            .into_response()
+    })?;
+    if !parsed.is_object() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "attributes JSON must be an object (e.g. {\"region\":\"eu-west\"})",
+        )
+            .into_response());
+    }
+    Ok(parsed)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateCiForm {
+    pub entity_id: Uuid,
+    pub ci_type_slug: String,
+    pub name: String,
+    pub external_key: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub criticality: String,
+    #[serde(default)]
+    pub attributes_json: String,
+}
+
+pub async fn cmdb_create_ci_form(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<CreateCiForm>,
+) -> Response {
+    if let Err(resp) = ensure_cmdb_enabled_html(&state) {
+        return resp;
+    }
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if !ctx.can_anywhere(Permission::CmdbWrite) {
+        return (StatusCode::FORBIDDEN, "cmdb:write permission required").into_response();
+    }
+    let status = match parse_optional_status(Some(&form.status), true) {
+        Ok(s) => s.unwrap_or(CiStatus::Active),
+        Err(resp) => return resp,
+    };
+    let criticality = match parse_optional_criticality(Some(&form.criticality), true) {
+        Ok(c) => c.unwrap_or(Criticality::Medium),
+        Err(resp) => return resp,
+    };
+    let attributes = match parse_attributes_object(&form.attributes_json) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match state
+        .cmdb
+        .create_ci(
+            &ctx,
+            CreateCiInput {
+                entity_id: form.entity_id,
+                ci_type_slug: form.ci_type_slug,
+                name: form.name,
+                external_key: form.external_key,
+                status,
+                criticality,
+                attributes,
+            },
+        )
+        .await
+    {
+        Ok(ci) => Redirect::to(&format!("/cmdb/{}", ci.id)).into_response(),
+        Err(err) => cmdb_err_response(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateCiForm {
+    pub name: String,
+    pub status: String,
+    pub criticality: String,
+    #[serde(default)]
+    pub attributes_json: String,
+}
+
+pub async fn cmdb_update_ci_form(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(form): Form<UpdateCiForm>,
+) -> Response {
+    if let Err(resp) = ensure_cmdb_enabled_html(&state) {
+        return resp;
+    }
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if !ctx.can_anywhere(Permission::CmdbWrite) {
+        return (StatusCode::FORBIDDEN, "cmdb:write permission required").into_response();
+    }
+    let status = match parse_optional_status(Some(&form.status), false) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let criticality = match parse_optional_criticality(Some(&form.criticality), false) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let attributes = match parse_attributes_object(&form.attributes_json) {
+        Ok(v) => Some(v),
+        Err(resp) => return resp,
+    };
+    match state
+        .cmdb
+        .update_ci(
+            &ctx,
+            id,
+            UpdateCiInput {
+                name: Some(form.name),
+                status,
+                criticality,
+                attributes,
+            },
+        )
+        .await
+    {
+        Ok(_) => Redirect::to(&format!("/cmdb/{id}")).into_response(),
+        Err(err) => cmdb_err_response(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateRelationForm {
+    pub direction: String,
+    pub relation_kind: String,
+    pub peer_ci_id: Uuid,
+}
+
+pub async fn cmdb_create_relation_form(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(form): Form<CreateRelationForm>,
+) -> Response {
+    if let Err(resp) = ensure_cmdb_enabled_html(&state) {
+        return resp;
+    }
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if !ctx.can_anywhere(Permission::CmdbWrite) {
+        return (StatusCode::FORBIDDEN, "cmdb:write permission required").into_response();
+    }
+    let Some(kind) = RelationKind::parse(&form.relation_kind) else {
+        return (StatusCode::BAD_REQUEST, "invalid relation_kind").into_response();
+    };
+    let (source_ci_id, target_ci_id) = if form.direction == "downstream" {
+        (form.peer_ci_id, id)
+    } else {
+        (id, form.peer_ci_id)
+    };
+    if source_ci_id == target_ci_id {
+        return (StatusCode::BAD_REQUEST, "a CI cannot relate to itself").into_response();
+    }
+    match state
+        .cmdb
+        .add_relation(&ctx, source_ci_id, target_ci_id, kind)
+        .await
+    {
+        Ok(_) => Redirect::to(&format!("/cmdb/{id}")).into_response(),
+        Err(err) => cmdb_err_response(err),
+    }
+}
+
+pub async fn cmdb_delete_relation_form(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((ci_id, rel_id)): Path<(Uuid, Uuid)>,
+) -> Response {
+    if let Err(resp) = ensure_cmdb_enabled_html(&state) {
+        return resp;
+    }
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if !ctx.can_anywhere(Permission::CmdbWrite) {
+        return (StatusCode::FORBIDDEN, "cmdb:write permission required").into_response();
+    }
+    match state.cmdb.remove_relation(&ctx, rel_id).await {
+        Ok(()) => Redirect::to(&format!("/cmdb/{ci_id}")).into_response(),
+        Err(err) => cmdb_err_response(err),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -912,6 +1272,30 @@ pub async fn ticket_link_ci_form(
     match state
         .cmdb
         .link_ci_to_ticket(&ctx, ticket_id, form.ci_id)
+        .await
+    {
+        Ok(_) => Redirect::to(&format!("/tickets/{ticket_id}")).into_response(),
+        Err(err) => cmdb_err_response(err),
+    }
+}
+
+pub async fn ticket_unlink_ci_form(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((ticket_id, ci_id)): Path<(Uuid, Uuid)>,
+) -> Response {
+    if let Err(resp) = ensure_cmdb_enabled_html(&state) {
+        return resp;
+    }
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if !is_technician(&ctx) {
+        return (StatusCode::FORBIDDEN, "technician permission required").into_response();
+    }
+    match state
+        .cmdb
+        .unlink_ci_from_ticket(&ctx, ticket_id, ci_id)
         .await
     {
         Ok(_) => Redirect::to(&format!("/tickets/{ticket_id}")).into_response(),

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use askama::Template;
@@ -8,20 +8,20 @@ use axum::Json;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use ferrum_core::{Entity, ModuleId, Permission};
 use ferrum_db::EntityRepo;
 use ferrum_tickets::{CreateTicketInput, Impact, TicketError, TicketKind, Urgency};
 use ferrum_workflows::{
     ApprovalDecisionKind, CreateFormInput, CreateFreezeWindowInput, CreateProjectInput,
-    CreateWorkflowInput, FormQuestion, FreezeEnforcement, ProjectStage, QuestionKind, TargetKind,
-    WorkflowEdge, WorkflowError, WorkflowNode,
+    CreateWorkflowInput, FormDefinition, FormQuestion, FreezeEnforcement, ProjectStage,
+    QuestionKind, TargetKind, WorkflowEdge, WorkflowError, WorkflowNode,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::state::AppState;
+use crate::state::{AppState, NavCaps};
 
 const WORKFLOW_DESIGNER_JS: &str = include_str!("../static/js/workflow-designer.js");
 
@@ -87,6 +87,7 @@ fn resolve_wf_notice(raw: &str) -> &'static str {
         "Project created" | "project_created" => "Project created",
         "Stage-gate workflow launched" | "stage_gate_launched" => "Stage-gate workflow launched",
         "Freeze window created" | "freeze_created" => "Freeze window created",
+        "Freeze window cancelled" | "freeze_cancelled" => "Freeze window cancelled",
         _ => "",
     }
 }
@@ -431,6 +432,56 @@ fn sanitize_form_answers(
     }
 }
 
+fn format_form_answer_value(val: &Value) -> String {
+    match val {
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => {
+            if *b {
+                "Yes".to_string()
+            } else {
+                "No".to_string()
+            }
+        }
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                i.to_string()
+            } else if let Some(f) = n.as_f64()
+                && f.is_finite()
+                && f.fract() == 0.0
+            {
+                format!("{f:.0}")
+            } else {
+                n.to_string()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+fn format_form_ticket_description(form: &FormDefinition, sanitized: &Map<String, Value>) -> String {
+    let mut lines = Vec::new();
+    let mut seen_keys = HashSet::new();
+
+    for q in &form.questions {
+        if let Some(val) = sanitized.get(&q.key) {
+            seen_keys.insert(q.key.as_str());
+            lines.push(format!("{}: {}", q.label, format_form_answer_value(val)));
+        }
+    }
+    for (k, val) in sanitized {
+        if !seen_keys.contains(k.as_str()) {
+            lines.push(format!("{k}: {}", format_form_answer_value(val)));
+        }
+    }
+    if form.workflow_definition_id.is_some() {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.push("Workflow: Automated approval routing initiated.".to_string());
+    }
+    lines.join("\n")
+}
+
 pub async fn api_submit_form(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -479,7 +530,7 @@ pub async fn api_submit_form(
         .and_then(Value::as_str)
         .map(|s| format!("{}: {}", form.name, s))
         .unwrap_or_else(|| format!("Form submission: {}", form.name));
-    let description = serde_json::to_string_pretty(&sanitized).unwrap_or_default();
+    let description = format_form_ticket_description(&form, &sanitized);
 
     let ticket_kind = match form.target_kind {
         TargetKind::Change => TicketKind::Change,
@@ -674,6 +725,27 @@ pub async fn api_create_freeze_window(
     }
 }
 
+pub async fn api_cancel_freeze_window(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    if let Err(resp) = require_workflows_enabled(&state) {
+        return resp;
+    }
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    };
+    match state.workflows.cancel_freeze_window(&ctx, id).await {
+        Ok(()) => (StatusCode::OK, Json(json!({ "cancelled": true }))).into_response(),
+        Err(err) => wf_error_response(err),
+    }
+}
+
 // --- SSR UI Templates & Handlers ---
 
 struct WorkflowSummaryView {
@@ -691,11 +763,14 @@ struct PendingApprovalView {
     quorum_progress: String,
     entity_path: String,
     due_at: String,
+    target_href: Option<String>,
+    target_label: String,
 }
 
 #[derive(Template)]
 #[template(path = "workflows.html")]
 struct WorkflowsPageTemplate {
+    nav: NavCaps,
     workflows: Vec<WorkflowSummaryView>,
     workflows_json: String,
     pending_approvals: Vec<PendingApprovalView>,
@@ -708,6 +783,10 @@ struct WorkflowsPageTemplate {
 pub struct FlashQuery {
     #[serde(default)]
     pub msg: String,
+    #[serde(default)]
+    pub ticket_id: Option<String>,
+    #[serde(default)]
+    pub ticket_number: Option<i64>,
 }
 
 pub async fn workflows_page(
@@ -757,6 +836,16 @@ pub async fn workflows_page(
                 .iter()
                 .filter(|d| d.decision == ApprovalDecisionKind::Approve)
                 .count();
+            let (target_href, target_label) = if inst.target_type.eq_ignore_ascii_case("project") {
+                (Some("/projects".to_string()), "View Project".to_string())
+            } else if Uuid::parse_str(inst.target_id.trim()).is_ok() {
+                (
+                    Some(format!("/tickets/{}", inst.target_id.trim())),
+                    format!("View {}", inst.target_type),
+                )
+            } else {
+                (None, format!("{}: {}", inst.target_type, inst.target_id))
+            };
             PendingApprovalView {
                 approval_id: a.id,
                 workflow_slug: inst.definition_slug,
@@ -771,11 +860,14 @@ pub async fn workflows_page(
                     .due_at
                     .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
                     .unwrap_or_else(|| "—".into()),
+                target_href,
+                target_label,
             }
         })
         .collect();
 
     let tpl = WorkflowsPageTemplate {
+        nav: NavCaps::from_ctx(&ctx),
         total_workflows: workflows.len(),
         workflows,
         workflows_json,
@@ -813,9 +905,18 @@ pub async fn decide_approval_form(
     } else {
         ApprovalDecisionKind::Approve
     };
+    let trimmed_comment = form.comment.trim();
+    let comment = if trimmed_comment.is_empty() {
+        match kind {
+            ApprovalDecisionKind::Approve => "Approved via inbox".to_string(),
+            ApprovalDecisionKind::Reject => "Rejected via inbox".to_string(),
+        }
+    } else {
+        trimmed_comment.to_string()
+    };
     match state
         .workflows
-        .decide_approval(&ctx, id, kind, form.comment)
+        .decide_approval(&ctx, id, kind, comment)
         .await
     {
         Ok(_) => Redirect::to("/workflows?msg=Decision+recorded").into_response(),
@@ -844,8 +945,13 @@ struct FormCardView {
 #[derive(Template)]
 #[template(path = "forms.html")]
 struct FormsPageTemplate {
+    nav: NavCaps,
+    show_console: bool,
+    username: String,
     forms: Vec<FormCardView>,
     message: String,
+    created_ticket_href: Option<String>,
+    created_ticket_number: Option<i64>,
 }
 
 pub async fn forms_page(
@@ -859,9 +965,11 @@ pub async fn forms_page(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    let show_console = crate::state::is_technician(&ctx);
     let defs = state.workflows.list_forms(&ctx).await.unwrap_or_default();
     let forms: Vec<FormCardView> = defs
         .into_iter()
+        .filter(|f| show_console || !matches!(f.target_kind, TargetKind::Change))
         .map(|f| FormCardView {
             slug: f.slug,
             name: f.name,
@@ -889,9 +997,27 @@ pub async fn forms_page(
         })
         .collect();
 
+    let created_ticket_href = q
+        .ticket_id
+        .as_deref()
+        .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
+        .map(|tid| {
+            if show_console {
+                format!("/tickets/{tid}")
+            } else {
+                format!("/portal/tickets/{tid}")
+            }
+        });
+
+    let nav = NavCaps::from_ctx(&ctx);
     let tpl = FormsPageTemplate {
+        nav,
+        show_console,
+        username: ctx.display_name,
         forms,
         message: resolve_wf_notice(&q.msg).to_string(),
+        created_ticket_href,
+        created_ticket_number: q.ticket_number.filter(|n| *n > 0),
     };
     match tpl.render() {
         Ok(html) => Html(html).into_response(),
@@ -949,13 +1075,13 @@ pub async fn submit_form_ui(
         .and_then(Value::as_str)
         .map(|s| format!("{}: {}", form.name, s))
         .unwrap_or_else(|| format!("Form submission: {}", form.name));
-    let description = serde_json::to_string_pretty(&sanitized).unwrap_or_default();
+    let description = format_form_ticket_description(&form, &sanitized);
 
     let ticket_kind = match form.target_kind {
         TargetKind::Change => TicketKind::Change,
         _ => TicketKind::Request,
     };
-    let ticket_id = match state
+    let (ticket_id, ticket_number) = match state
         .tickets
         .create_ticket(
             &ctx,
@@ -972,7 +1098,7 @@ pub async fn submit_form_ui(
     {
         Ok(t) => {
             state.notify_ticket_created(&t).await;
-            t.id.to_string()
+            (t.id.to_string(), t.number)
         }
         Err(TicketError::Authz(e)) => {
             return (StatusCode::FORBIDDEN, e.to_string()).into_response();
@@ -987,10 +1113,13 @@ pub async fn submit_form_ui(
 
     match state
         .workflows
-        .submit_form(&ctx, &slug, &sanitized, ticket_id)
+        .submit_form(&ctx, &slug, &sanitized, ticket_id.clone())
         .await
     {
-        Ok(_) => Redirect::to("/forms?msg=Form+submitted+and+workflow+started").into_response(),
+        Ok(_) => Redirect::to(&format!(
+            "/forms?msg=Form+submitted+and+workflow+started&ticket_id={ticket_id}&ticket_number={ticket_number}"
+        ))
+        .into_response(),
         Err(err) => (wf_error_status(&err), err.to_string()).into_response(),
     }
 }
@@ -1003,21 +1132,25 @@ struct ProjectRowView {
     budget_fmt: String,
     entity_path: String,
     has_workflow: bool,
+    has_pending_gate: bool,
     can_advance: bool,
 }
 
 struct FreezeRowView {
+    id: Uuid,
     name: String,
     reason: String,
     entity_path: String,
     window: String,
     enforcement: String,
-    active: bool,
+    status: &'static str,
+    can_manage: bool,
 }
 
 #[derive(Template)]
 #[template(path = "projects.html")]
 struct ProjectsPageTemplate {
+    nav: NavCaps,
     projects: Vec<ProjectRowView>,
     freezes: Vec<FreezeRowView>,
     entities: Vec<Entity>,
@@ -1036,21 +1169,42 @@ pub async fn projects_page(
         return Redirect::to("/login").into_response();
     };
     let now = Utc::now();
+    let pending_approvals = state
+        .workflows
+        .list_pending_approvals(&ctx)
+        .await
+        .unwrap_or_default();
+    let mut pending_instances = HashSet::new();
+    let mut pending_targets = HashSet::new();
+    for (_approval, inst) in pending_approvals {
+        pending_instances.insert(inst.id);
+        if inst.target_type.eq_ignore_ascii_case("project") {
+            pending_targets.insert(inst.target_id);
+        }
+    }
+
     let projects = state
         .workflows
         .list_projects(&ctx)
         .await
         .unwrap_or_default()
         .into_iter()
-        .map(|p| ProjectRowView {
-            id: p.id,
-            name: p.name,
-            description: p.description,
-            stage: p.stage.as_str().to_string(),
-            budget_fmt: format!("{:.0} EUR", p.budget),
-            entity_path: p.entity_path.as_str().to_string(),
-            has_workflow: p.linked_workflow_instance_id.is_some(),
-            can_advance: p.stage.next().is_some(),
+        .map(|p| {
+            let has_pending_gate = p
+                .linked_workflow_instance_id
+                .is_some_and(|id| pending_instances.contains(&id))
+                || pending_targets.contains(&p.id.to_string());
+            ProjectRowView {
+                id: p.id,
+                name: p.name,
+                description: p.description,
+                stage: p.stage.as_str().to_string(),
+                budget_fmt: format!("{:.0} EUR", p.budget),
+                entity_path: p.entity_path.as_str().to_string(),
+                has_workflow: p.linked_workflow_instance_id.is_some(),
+                has_pending_gate,
+                can_advance: p.stage.next().is_some(),
+            }
         })
         .collect();
 
@@ -1061,8 +1215,16 @@ pub async fn projects_page(
         .unwrap_or_default()
         .into_iter()
         .map(|fw| {
-            let active = now >= fw.starts_at && now <= fw.ends_at;
+            let status = if now < fw.starts_at {
+                "Scheduled"
+            } else if now <= fw.ends_at {
+                "ACTIVE"
+            } else {
+                "Ended"
+            };
+            let can_manage = ctx.can(Permission::WorkflowManage, &fw.entity_path);
             FreezeRowView {
+                id: fw.id,
                 name: fw.name,
                 reason: fw.reason,
                 entity_path: fw.entity_path.as_str().to_string(),
@@ -1072,7 +1234,8 @@ pub async fn projects_page(
                     fw.ends_at.format("%Y-%m-%d %H:%M UTC")
                 ),
                 enforcement: fw.enforcement.as_str().to_uppercase(),
-                active,
+                status,
+                can_manage,
             }
         })
         .collect();
@@ -1090,6 +1253,7 @@ pub async fn projects_page(
         .collect();
 
     let tpl = ProjectsPageTemplate {
+        nav: NavCaps::from_ctx(&ctx),
         projects,
         freezes,
         entities,
@@ -1164,6 +1328,10 @@ pub struct CreateFreezeForm {
     pub name: String,
     #[serde(default)]
     pub reason: String,
+    #[serde(default)]
+    pub starts_at: String,
+    #[serde(default)]
+    pub ends_at: String,
     #[serde(default = "default_freeze_hours")]
     pub duration_hours: i64,
     #[serde(default)]
@@ -1172,6 +1340,26 @@ pub struct CreateFreezeForm {
 
 fn default_freeze_hours() -> i64 {
     48
+}
+
+fn parse_optional_utc_datetime(raw: &str) -> Result<Option<DateTime<Utc>>, Response> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(Some(dt.with_timezone(&Utc)));
+    }
+    for fmt in ["%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M"] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            return Ok(Some(ndt.and_utc()));
+        }
+    }
+    Err((
+        StatusCode::BAD_REQUEST,
+        "invalid datetime format; expected YYYY-MM-DDTHH:MM (UTC) or RFC3339",
+    )
+        .into_response())
 }
 
 pub async fn create_freeze_ui(
@@ -1186,6 +1374,16 @@ pub async fn create_freeze_ui(
         return Redirect::to("/login").into_response();
     };
     let now = Utc::now();
+    let starts_at = match parse_optional_utc_datetime(&form.starts_at) {
+        Ok(Some(dt)) => dt,
+        Ok(None) => now,
+        Err(resp) => return resp,
+    };
+    let ends_at = match parse_optional_utc_datetime(&form.ends_at) {
+        Ok(Some(dt)) => dt,
+        Ok(None) => starts_at + Duration::hours(form.duration_hours.clamp(1, 720)),
+        Err(resp) => return resp,
+    };
     let enforcement =
         FreezeEnforcement::parse(&form.enforcement).unwrap_or(FreezeEnforcement::Block);
     match state
@@ -1196,14 +1394,31 @@ pub async fn create_freeze_ui(
                 entity_id: form.entity_id,
                 name: form.name,
                 reason: form.reason,
-                starts_at: now,
-                ends_at: now + Duration::hours(form.duration_hours.clamp(1, 720)),
+                starts_at,
+                ends_at,
                 enforcement,
             },
         )
         .await
     {
         Ok(_) => Redirect::to("/projects?msg=Freeze+window+created").into_response(),
+        Err(err) => (wf_error_status(&err), err.to_string()).into_response(),
+    }
+}
+
+pub async fn cancel_freeze_ui(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    if let Err(resp) = require_workflows_ui_enabled(&state) {
+        return resp;
+    }
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    match state.workflows.cancel_freeze_window(&ctx, id).await {
+        Ok(()) => Redirect::to("/projects?msg=Freeze+window+cancelled").into_response(),
         Err(err) => (wf_error_status(&err), err.to_string()).into_response(),
     }
 }

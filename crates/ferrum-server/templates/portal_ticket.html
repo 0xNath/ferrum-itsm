@@ -3,6 +3,8 @@
 {% block nav %}
 <span class="muted-nav">{{ username }}</span>
 <a href="/portal">My Requests</a>
+<a href="/forms">Service Catalog</a>
+<a href="/kb">Help Articles</a>
 {% if show_console %}
 <a href="/tickets">Technician Console</a>
 {% endif %}
@@ -12,9 +14,19 @@
   <section class="card" aria-labelledby="portal-ticket-heading">
     <p class="muted"><a href="/portal">&larr; Back to my requests</a></p>
     <h1 class="card-title" id="portal-ticket-heading">#{{ ticket.number }} - {{ ticket.title }}</h1>
+    <ol class="status-stepper" aria-label="Request progress">
+      <li class="stepper-step {% if status_step > 1 %}is-done{% else if status_step == 1 %}is-current{% endif %}" {% if status_step == 1 %}aria-current="step"{% endif %}>Submitted</li>
+      <li class="stepper-step {% if status_step > 2 %}is-done{% else if status_step == 2 %}is-current{% endif %}" {% if status_step == 2 %}aria-current="step"{% endif %}>Triaged</li>
+      <li class="stepper-step {% if status_step > 3 %}is-done{% else if status_step == 3 %}is-current{% endif %}" {% if status_step == 3 %}aria-current="step"{% endif %}>In Progress</li>
+      <li class="stepper-step {% if status_step == 4 %}is-done is-current{% endif %}" {% if status_step == 4 %}aria-current="step"{% endif %}>Resolved</li>
+    </ol>
     <div class="ticket-meta-bar">
+      <span class="badge">{{ ticket.kind }}</span>
+      <span class="badge {% if ticket.priority.as_str() == "Critical" %}badge-critical{% else if ticket.priority.as_str() == "High" %}badge-high{% else if ticket.priority.as_str() == "Medium" %}badge-medium{% else %}badge-low{% endif %}">Priority: {{ ticket.priority }}</span>
       <span class="badge">{{ card.status }}</span>
       <span class="badge {{ card.sla_class }}">{{ card.sla_label }}</span>
+      <span class="muted">Assigned to: <strong>{{ assignee_name }}</strong></span>
+      <span class="muted">Target resolution: <span class="mono">{{ ttr_due_display }}</span></span>
       <span class="muted">Opened {{ card.created }}</span>
     </div>
     <p class="ticket-description">{{ ticket.description }}</p>
@@ -61,7 +73,7 @@
     </ul>
     {% endif %}
     <form method="post" action="/portal/tickets/{{ ticket.id }}/attachments" enctype="multipart/form-data">
-      <div class="form-group">
+      <div class="form-group file-dropzone">
         <label class="form-label" for="portal-file">Attach a file</label>
         <input class="form-control" id="portal-file" name="file" type="file" required>
       </div>

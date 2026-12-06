@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% block title %}Role Assignments &amp; RBAC - Ferrum ITSM{% endblock %}
+{% block content %}
+<div class="kpi-row">
+  <div class="kpi">
+    <div class="kpi-label">Visible Grants</div>
+    <div class="kpi-value">{{ assignments.len() }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Available Roles</div>
+    <div class="kpi-value">{{ roles.len() }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Escalation Guard</div>
+    <div class="kpi-value">Enforced</div>
+  </div>
+</div>
+
+{% if !message.is_empty() %}
+<div class="alert alert-success">{{ message }}</div>
+{% endif %}
+
+{% match flash_error %}
+{% when Some with (err) %}
+<div class="alert alert-danger">{{ err }}</div>
+{% when None %}{% endmatch %}
+
+<section class="card" aria-labelledby="grant-role-heading">
+  <div class="wf-header">
+    <div>
+      <h1 class="card-title" id="grant-role-heading">Grant Entity-Scoped Role</h1>
+      <p class="muted">You can assign any role whose permissions do not exceed your own grants on the target entity path.</p>
+    </div>
+    <a class="btn btn-secondary" href="/admin/users">Manage Users</a>
+  </div>
+  <form method="post" action="/admin/roles/assign">
+    <div class="grid-3">
+      <div class="form-group">
+        <label class="form-label" for="assign-user">User</label>
+        <select class="form-control" id="assign-user" name="user_id" required>
+          {% for u in users %}
+          <option value="{{ u.id }}">{{ u.display_name }} ({{ u.username }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="assign-entity">Entity Scope</label>
+        <select class="form-control" id="assign-entity" name="entity_id" required>
+          {% for e in entities %}
+          <option value="{{ e.id }}">{{ e.name }} ({{ e.path }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="assign-role">Role</label>
+        <select class="form-control" id="assign-role" name="role_id" required>
+          {% for r in roles %}
+          <option value="{{ r.id }}">{{ r.name }} — {{ r.perm_count }} perms</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="inline-actions">
+      <label class="form-check-inline">
+        <input type="checkbox" name="recursive" value="true" checked>
+        Recursive inheritance across sub-entities
+      </label>
+      <button class="btn btn-primary" type="submit">Assign Role</button>
+    </div>
+  </form>
+</section>
+
+<section class="card" aria-labelledby="role-defs-heading">
+  <h2 class="card-title" id="role-defs-heading">Assignable Role Definitions</h2>
+  <div class="table-wrap">
+    <table class="table">
+      <caption class="sr-only">Role definitions available in your scope</caption>
+      <thead>
+        <tr>
+          <th>Role Name</th>
+          <th>Permissions Count</th>
+          <th>Permissions Summary</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in roles %}
+        <tr>
+          <td><strong>{{ r.name }}</strong></td>
+          <td class="mono">{{ r.perm_count }}</td>
+          <td class="mono muted">{{ r.permissions_preview }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="assignments-heading">
+  <h2 class="card-title" id="assignments-heading">Active Role Assignments</h2>
+  <div class="table-wrap">
+    <table class="table">
+      <caption class="sr-only">Entity-scoped role assignments</caption>
+      <thead>
+        <tr>
+          <th>User</th>
+          <th>Entity Path</th>
+          <th>Role</th>
+          <th>Recursive</th>
+          <th>Source</th>
+          <th>Revoke</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if assignments.is_empty() %}
+        <tr>
+          <td colspan="6" class="muted">No role assignments visible in your entity scope.</td>
+        </tr>
+        {% else %}
+        {% for a in assignments %}
+        <tr>
+          <td>
+            <strong>{{ a.display_name }}</strong>
+            <span class="mono muted">({{ a.username }})</span>
+          </td>
+          <td class="mono">{{ a.entity_path }}</td>
+          <td><span class="badge badge-medium">{{ a.role_name }}</span></td>
+          <td>{% if a.recursive %}Recursive{% else %}Exact Entity{% endif %}</td>
+          <td class="mono muted">{{ a.source }}</td>
+          <td>
+            {% if a.is_self_admin_guard %}
+            <button class="btn btn-ghost btn-sm" type="button" disabled title="Cannot revoke your own active admin scope">Current session</button>
+            {% else %}
+            <form method="post" action="/admin/roles/assignments/{{ a.id }}/revoke">
+              <button class="btn btn-secondary btn-sm" type="submit">Revoke</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

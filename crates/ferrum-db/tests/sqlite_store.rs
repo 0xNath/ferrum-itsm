@@ -45,3 +45,15 @@ async fn sqlite_vault_siem_roundtrip() {
     let db = Database::connect("sqlite::memory:", 1).await.unwrap();
     common::vault_siem_scenario(&db).await;
 }
+
+#[tokio::test]
+async fn sqlite_entity_rename_roundtrip() {
+    let db = Database::connect("sqlite::memory:", 1).await.unwrap();
+    common::entity_rename_scenario(&db).await;
+}
+
+#[tokio::test]
+async fn sqlite_iam_repo_roundtrip() {
+    let db = Database::connect("sqlite::memory:", 1).await.unwrap();
+    common::iam_repo_scenario(&db).await;
+}

@@ -20,6 +20,51 @@
   </div>
 </div>
 
+{% if !message.is_empty() %}
+<div class="alert alert-success">{{ message }}</div>
+{% endif %}
+
+{% match flash_error %}
+{% when Some with (err) %}
+<div class="alert alert-danger">{{ err }}</div>
+{% when None %}{% endmatch %}
+
+{% if can_manage_policies && !manageable_entities.is_empty() %}
+<section class="card" aria-labelledby="finops-policy-edit-heading">
+  <h2 class="card-title" id="finops-policy-edit-heading">Configure Entity AI Governance Policy</h2>
+  <form method="post" action="/admin/finops/policies">
+    <div class="grid-3">
+      <div class="form-group">
+        <label class="form-label" for="finops-entity-path">Entity Path</label>
+        <select class="form-control" id="finops-entity-path" name="entity_path" required>
+          {% for e in manageable_entities %}
+          <option value="{{ e.path }}">{{ e.name }} ({{ e.path }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="finops-sovereign">Sovereign Mode</label>
+        <select class="form-control" id="finops-sovereign" name="sovereign_only">
+          <option value="true">Sovereign Lock (Local LLM Only)</option>
+          <option value="false">Hybrid (SecretGuard Cloud Failover)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="finops-budget">Monthly Budget (USD)</label>
+        <input class="form-control" id="finops-budget" name="monthly_budget_usd" type="number" step="0.01" min="0" value="100.00" required>
+      </div>
+    </div>
+    <div class="form-row-end">
+      <div class="form-group">
+        <label class="form-label" for="finops-tokens">Monthly Token Limit</label>
+        <input class="form-control" id="finops-tokens" name="monthly_token_limit" type="number" min="0" value="1000000" required>
+      </div>
+      <button class="btn btn-primary" type="submit">Save AI Policy</button>
+    </div>
+  </form>
+</section>
+{% endif %}
+
 <section class="card" aria-labelledby="finops-governance-heading">
   <div class="wf-header">
     <div>

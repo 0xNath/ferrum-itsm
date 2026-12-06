@@ -624,3 +624,61 @@ impl AppState {
         ))
     }
 }
+
+/// Precomputed RBAC visibility flags for the shared `base.html` navigation bar.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NavCaps {
+    pub can_console: bool,
+    pub can_cmdb: bool,
+    pub can_workflows: bool,
+    pub can_projects: bool,
+    pub show_ops: bool,
+    pub can_vault: bool,
+    pub can_siem: bool,
+    pub can_finops: bool,
+    pub show_security: bool,
+    pub can_entity_admin: bool,
+    pub can_audit: bool,
+    pub show_admin: bool,
+}
+
+impl NavCaps {
+    pub fn from_ctx(ctx: &AuthorizedContext) -> Self {
+        let can_console = is_technician(ctx);
+        let can_cmdb = ctx.can_anywhere(Permission::CmdbRead);
+        let can_workflows = ctx.can_anywhere(Permission::WorkflowRead)
+            || ctx.can_anywhere(Permission::WorkflowManage)
+            || ctx.can_anywhere(Permission::ChangeApprove);
+        let can_projects = ctx.can_anywhere(Permission::WorkflowRead)
+            || ctx.can_anywhere(Permission::WorkflowManage)
+            || ctx.can_anywhere(Permission::ProjectManage);
+        let show_ops = can_cmdb || can_workflows || can_projects;
+
+        let can_vault = ctx.can_anywhere(Permission::VaultRead)
+            || ctx.can_anywhere(Permission::VaultWrite)
+            || ctx.can_anywhere(Permission::VaultApprove);
+        let can_siem =
+            ctx.can_anywhere(Permission::SiemRead) || ctx.can_anywhere(Permission::SiemManage);
+        let can_finops = ctx.can_anywhere(Permission::AiFinopsRead);
+        let show_security = can_vault || can_siem || can_finops;
+
+        let can_entity_admin = ctx.can_anywhere(Permission::EntityAdmin);
+        let can_audit = ctx.can_anywhere(Permission::AuditRead);
+        let show_admin = can_entity_admin || can_audit;
+
+        Self {
+            can_console,
+            can_cmdb,
+            can_workflows,
+            can_projects,
+            show_ops,
+            can_vault,
+            can_siem,
+            can_finops,
+            show_security,
+            can_entity_admin,
+            can_audit,
+            show_admin,
+        }
+    }
+}

@@ -547,6 +547,63 @@ where
         let report = self.get_finops_report(ctx).await?;
         Ok(export_finops_csv(&report.recent_usage))
     }
+
+    pub async fn upsert_entity_policy(
+        &self,
+        ctx: &AuthorizedContext,
+        entity_path: &str,
+        sovereign_only: bool,
+        monthly_budget_usd: f64,
+        monthly_token_limit: i64,
+    ) -> Result<AiEntityPolicyRecord, AiError> {
+        require_anywhere(ctx, Permission::EntityAdmin)?;
+        let path = EntityPath::parse(entity_path.trim())
+            .map_err(|e| AiError::Validation(e.to_string()))?;
+        ctx.require(Permission::EntityAdmin, &path)?;
+        self.repo
+            .get_entity_by_path(path.as_str())
+            .await?
+            .ok_or_else(|| AiError::NotFound(format!("entity '{}'", path.as_str())))?;
+
+        if !monthly_budget_usd.is_finite() || !(0.0..=1_000_000.0).contains(&monthly_budget_usd) {
+            return Err(AiError::Validation(
+                "monthly_budget_usd must be finite and between 0 and 1,000,000".into(),
+            ));
+        }
+        if !(0..=10_000_000_000).contains(&monthly_token_limit) {
+            return Err(AiError::Validation(
+                "monthly_token_limit must be between 0 and 10,000,000,000".into(),
+            ));
+        }
+
+        let now = Utc::now();
+        let policy = AiEntityPolicyRecord {
+            entity_path: path.as_str().to_string(),
+            sovereign_only,
+            monthly_budget_usd,
+            monthly_token_limit,
+            updated_at: now,
+        };
+        self.repo.upsert_ai_policy(&policy).await?;
+        self.repo
+            .append_audit(NewAuditEntry {
+                actor_id: Some(ctx.user_id),
+                entity_path: policy.entity_path.clone(),
+                action: "ai.policy_updated".into(),
+                target_type: "ai_policy".into(),
+                target_id: policy.entity_path.clone(),
+                payload_json: json!({
+                    "sovereign_only": policy.sovereign_only,
+                    "monthly_budget_usd": policy.monthly_budget_usd,
+                    "monthly_token_limit": policy.monthly_token_limit,
+                })
+                .to_string(),
+                created_at: now,
+            })
+            .await?;
+
+        Ok(policy)
+    }
 }
 
 fn start_of_current_month() -> chrono::DateTime<Utc> {
@@ -1251,5 +1308,85 @@ mod tests {
             matches!(r_block, AiError::SecretBlocked(_)),
             "expected AiError::SecretBlocked, got {r_block:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn upsert_entity_policy_enforces_rbac_bounds_and_audits() {
+        let db = Arc::new(Database::connect("sqlite::memory:", 1).await.unwrap());
+        let now = Utc::now();
+        let root = Entity {
+            id: Uuid::new_v4(),
+            parent_id: None,
+            slug: "root".into(),
+            name: "Root".into(),
+            path: EntityPath::root(),
+            created_at: now,
+        };
+        let fr = Entity {
+            id: Uuid::new_v4(),
+            parent_id: Some(root.id),
+            slug: "fr".into(),
+            name: "France".into(),
+            path: EntityPath::parse("/root/fr/").unwrap(),
+            created_at: now,
+        };
+        db.create_entity(&root).await.unwrap();
+        db.create_entity(&fr).await.unwrap();
+
+        let svc = AiService::from_config(db.clone(), AiConfig::default());
+        let uid = Uuid::new_v4();
+
+        let non_admin = AuthorizedContext::new(
+            uid,
+            "viewer",
+            "Viewer",
+            vec![RoleAssignment {
+                user_id: uid,
+                entity_id: fr.id,
+                entity_path: fr.path.clone(),
+                recursive: true,
+                role_id: Uuid::new_v4(),
+                permissions: BTreeSet::from([Permission::AiFinopsRead]),
+            }],
+        );
+        let denied = svc
+            .upsert_entity_policy(&non_admin, "/root/fr/", true, 50.0, 50_000)
+            .await
+            .unwrap_err();
+        assert!(matches!(denied, AiError::Authz(_)));
+
+        let fr_admin = AuthorizedContext::new(
+            uid,
+            "fr-admin",
+            "FR Admin",
+            vec![RoleAssignment {
+                user_id: uid,
+                entity_id: fr.id,
+                entity_path: fr.path.clone(),
+                recursive: true,
+                role_id: Uuid::new_v4(),
+                permissions: BTreeSet::from([Permission::EntityAdmin, Permission::AiFinopsRead]),
+            }],
+        );
+
+        let bad_budget = svc
+            .upsert_entity_policy(&fr_admin, "/root/fr/", true, -1.0, 50_000)
+            .await
+            .unwrap_err();
+        assert!(matches!(bad_budget, AiError::Validation(_)));
+
+        let saved = svc
+            .upsert_entity_policy(&fr_admin, "/root/fr/", true, 125.0, 250_000)
+            .await
+            .unwrap();
+        assert!(saved.sovereign_only);
+        assert_eq!(saved.monthly_token_limit, 250_000);
+
+        let audit = db.list_audit_entries().await.unwrap();
+        assert!(audit.iter().any(|e| {
+            e.action == "ai.policy_updated"
+                && e.target_type == "ai_policy"
+                && e.target_id == "/root/fr/"
+        }));
     }
 }

@@ -21,7 +21,7 @@ version = "0.7.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/0xNath/ferrum-itsm"
-rust-version = "1.85"
+rust-version = "1.89"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

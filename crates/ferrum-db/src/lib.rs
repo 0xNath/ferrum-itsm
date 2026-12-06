@@ -18,10 +18,10 @@ pub use repo::{
     CiItemRecord, CiRelationRecord, CiTypeRecord, CmdbRepo, DbError, DriftFindingRecord,
     EntityRepo, EntityScope, FollowupRecord, FormDefinitionRecord, FreezeWindowRecord,
     KbArticleRecord, KbRepo, KbRevisionRecord, KbSearchFilter, NewAuditEntry, OidcAssignmentInput,
-    OidcUpsertOutcome, OidcUserUpsert, ProjectRecord, QuickView, SiemLegalHoldRecord, SiemRepo,
-    TicketRecord, TicketRepo, TicketSearchFilter, UserRecord, UserRepo, VaultRepo,
-    VaultSecretRecord, WorkflowApprovalRecord, WorkflowDefinitionRecord, WorkflowInstanceRecord,
-    WorkflowRepo, search_tokens,
+    OidcUpsertOutcome, OidcUserUpsert, ProjectRecord, QuickView, RoleAssignmentRecord,
+    SiemLegalHoldRecord, SiemRepo, TicketRecord, TicketRepo, TicketSearchFilter, UserRecord,
+    UserRepo, VaultRepo, VaultSecretRecord, WorkflowApprovalRecord, WorkflowDefinitionRecord,
+    WorkflowInstanceRecord, WorkflowRepo, search_tokens,
 };
 pub use sqlite::SqliteStore;
 
@@ -101,6 +101,13 @@ impl EntityRepo for Database {
             Self::Postgres(p) => p.list_entities().await,
         }
     }
+
+    async fn update_entity_name(&self, id: Uuid, name: &str) -> Result<bool, DbError> {
+        match self {
+            Self::Sqlite(s) => s.update_entity_name(id, name).await,
+            Self::Postgres(p) => p.update_entity_name(id, name).await,
+        }
+    }
 }
 
 #[async_trait]
@@ -140,6 +147,26 @@ impl UserRepo for Database {
         }
     }
 
+    async fn update_user_profile(
+        &self,
+        id: Uuid,
+        display_name: &str,
+        email: &str,
+        active: bool,
+    ) -> Result<bool, DbError> {
+        match self {
+            Self::Sqlite(s) => s.update_user_profile(id, display_name, email, active).await,
+            Self::Postgres(p) => p.update_user_profile(id, display_name, email, active).await,
+        }
+    }
+
+    async fn update_user_password(&self, id: Uuid, password_hash: &str) -> Result<bool, DbError> {
+        match self {
+            Self::Sqlite(s) => s.update_user_password(id, password_hash).await,
+            Self::Postgres(p) => p.update_user_password(id, password_hash).await,
+        }
+    }
+
     async fn create_role(&self, role: &Role) -> Result<(), DbError> {
         match self {
             Self::Sqlite(s) => s.create_role(role).await,
@@ -151,6 +178,20 @@ impl UserRepo for Database {
         match self {
             Self::Sqlite(s) => s.get_role_by_name(name).await,
             Self::Postgres(p) => p.get_role_by_name(name).await,
+        }
+    }
+
+    async fn get_role_by_id(&self, id: Uuid) -> Result<Option<Role>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_role_by_id(id).await,
+            Self::Postgres(p) => p.get_role_by_id(id).await,
+        }
+    }
+
+    async fn list_roles(&self) -> Result<Vec<Role>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_roles().await,
+            Self::Postgres(p) => p.list_roles().await,
         }
     }
 
@@ -171,6 +212,27 @@ impl UserRepo for Database {
         match self {
             Self::Sqlite(s) => s.list_role_assignments(user_id).await,
             Self::Postgres(p) => p.list_role_assignments(user_id).await,
+        }
+    }
+
+    async fn list_all_role_assignments(&self) -> Result<Vec<RoleAssignmentRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.list_all_role_assignments().await,
+            Self::Postgres(p) => p.list_all_role_assignments().await,
+        }
+    }
+
+    async fn get_role_assignment(&self, id: Uuid) -> Result<Option<RoleAssignmentRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_role_assignment(id).await,
+            Self::Postgres(p) => p.get_role_assignment(id).await,
+        }
+    }
+
+    async fn delete_role_assignment(&self, id: Uuid) -> Result<bool, DbError> {
+        match self {
+            Self::Sqlite(s) => s.delete_role_assignment(id).await,
+            Self::Postgres(p) => p.delete_role_assignment(id).await,
         }
     }
 
@@ -357,10 +419,24 @@ impl CmdbRepo for Database {
         }
     }
 
+    async fn get_ci_relation(&self, id: Uuid) -> Result<Option<CiRelationRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_ci_relation(id).await,
+            Self::Postgres(p) => p.get_ci_relation(id).await,
+        }
+    }
+
     async fn list_ci_relations(&self) -> Result<Vec<CiRelationRecord>, DbError> {
         match self {
             Self::Sqlite(s) => s.list_ci_relations().await,
             Self::Postgres(p) => p.list_ci_relations().await,
+        }
+    }
+
+    async fn delete_ci_relation(&self, id: Uuid) -> Result<bool, DbError> {
+        match self {
+            Self::Sqlite(s) => s.delete_ci_relation(id).await,
+            Self::Postgres(p) => p.delete_ci_relation(id).await,
         }
     }
 
@@ -373,6 +449,13 @@ impl CmdbRepo for Database {
         match self {
             Self::Sqlite(s) => s.link_ticket_ci(ticket_id, ci_id, linked_at).await,
             Self::Postgres(p) => p.link_ticket_ci(ticket_id, ci_id, linked_at).await,
+        }
+    }
+
+    async fn unlink_ticket_ci(&self, ticket_id: Uuid, ci_id: Uuid) -> Result<bool, DbError> {
+        match self {
+            Self::Sqlite(s) => s.unlink_ticket_ci(ticket_id, ci_id).await,
+            Self::Postgres(p) => p.unlink_ticket_ci(ticket_id, ci_id).await,
         }
     }
 
@@ -567,10 +650,24 @@ impl WorkflowRepo for Database {
         }
     }
 
+    async fn get_freeze_window(&self, id: Uuid) -> Result<Option<FreezeWindowRecord>, DbError> {
+        match self {
+            Self::Sqlite(s) => s.get_freeze_window(id).await,
+            Self::Postgres(p) => p.get_freeze_window(id).await,
+        }
+    }
+
     async fn list_freeze_windows(&self) -> Result<Vec<FreezeWindowRecord>, DbError> {
         match self {
             Self::Sqlite(s) => s.list_freeze_windows().await,
             Self::Postgres(p) => p.list_freeze_windows().await,
+        }
+    }
+
+    async fn delete_freeze_window(&self, id: Uuid) -> Result<bool, DbError> {
+        match self {
+            Self::Sqlite(s) => s.delete_freeze_window(id).await,
+            Self::Postgres(p) => p.delete_freeze_window(id).await,
         }
     }
 

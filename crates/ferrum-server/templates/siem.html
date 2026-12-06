@@ -132,7 +132,10 @@
           <td class="mono muted">{{ r.hash_short }}…</td>
           <td>
             {% if r.legal_hold %}
-            <span class="badge sla-breached" title="{{ r.legal_hold_reason }}">LEGAL HOLD</span>
+            <div><span class="badge sla-breached" title="{{ r.legal_hold_reason }}">LEGAL HOLD</span></div>
+            {% if !r.legal_hold_reason.is_empty() %}
+            <div class="muted">{{ r.legal_hold_reason }}</div>
+            {% endif %}
             {% if can_manage %}
             <form method="post" action="/admin/siem/legal-hold" class="inline-form">
               <input type="hidden" name="audit_seq" value="{{ r.seq }}">
@@ -142,10 +145,10 @@
             {% endif %}
             {% else %}
             {% if can_manage %}
-            <form method="post" action="/admin/siem/legal-hold" class="inline-form">
+            <form method="post" action="/admin/siem/legal-hold" class="inline-actions">
               <input type="hidden" name="audit_seq" value="{{ r.seq }}">
               <input type="hidden" name="action" value="place">
-              <input type="hidden" name="reason" value="NIS2 / ISO 27001 investigation hold">
+              <input class="form-control form-control-sm" type="text" name="reason" placeholder="Case ID / reason..." maxlength="200" aria-label="Legal hold reason for seq {{ r.seq }}">
               <button class="btn btn-secondary btn-sm" type="submit">Place Hold</button>
             </form>
             {% else %}

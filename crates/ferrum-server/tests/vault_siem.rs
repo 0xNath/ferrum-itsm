@@ -324,3 +324,66 @@ async fn vault_form_parses_require_second_approver_false_explicitly() {
     assert_eq!(created["require_second_approver"], false);
     assert_eq!(created["status"], "Active");
 }
+
+#[tokio::test]
+async fn vault_form_accepts_blank_optional_rotation_and_ttl_and_siem_sets_download_header() {
+    let (app, _state) = setup_app(true, true).await;
+    let admin_cookie = login_cookie(&app, "admin", "Admin1234!").await;
+
+    // Empty rotation_days=&ttl_hours= must NOT return HTTP 422.
+    let blank_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/vault")
+                .header(header::COOKIE, &admin_cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "entity_path=%2Froot%2F&label=BlankOptionalTest&plaintext=secretpayload99&ttl_hours=&rotation_days=",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blank_resp.status(), StatusCode::SEE_OTHER);
+
+    // Non-numeric rotation_days re-renders /vault with 400 Bad Request flash error (not raw 422).
+    let bad_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/vault")
+                .header(header::COOKIE, &admin_cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "entity_path=%2Froot%2F&label=BadRot&plaintext=secretpayload99&ttl_hours=24&rotation_days=abc",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+    // SIEM Grail export sets Content-Disposition: attachment so browsers download cleanly.
+    let export_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/siem/export?format=grail")
+                .header(header::COOKIE, &admin_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(export_resp.status(), StatusCode::OK);
+    let disp = export_resp
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .expect("Content-Disposition header must be set on SIEM export")
+        .to_str()
+        .unwrap();
+    assert!(disp.contains("attachment"));
+    assert!(disp.contains("ferrum-siem-export.grail.json"));
+}

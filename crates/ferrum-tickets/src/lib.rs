@@ -9,5 +9,7 @@ pub mod sla;
 
 pub use ferrum_db::QuickView;
 pub use model::{Followup, Impact, Priority, Ticket, TicketKind, TicketStatus, Urgency};
-pub use service::{CreateTicketInput, TicketError, TicketSearchRequest, TicketService};
+pub use service::{
+    CreateTicketInput, TicketError, TicketSearchRequest, TicketService, UpdateTicketDetailsInput,
+};
 pub use sla::{BusinessHours, SlaEvaluation, SlaPolicy, SlaStatus};

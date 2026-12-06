@@ -1,6 +1,56 @@
 {% extends "base.html" %}
-{% block title %}Knowledge Base Explorer - Ferrum ITSM{% endblock %}
+{% block title %}Knowledge Base - Ferrum ITSM{% endblock %}
+{% block nav %}
+{% if show_console %}
+<a href="/tickets">Console</a>
+<details class="nav-group">
+  <summary class="nav-group-trigger">Service Desk</summary>
+  <div class="nav-group-menu">
+    <a href="/kb">Knowledge Base</a>
+    <a href="/forms">Service Catalog</a>
+    <a href="/portal">Employee Portal</a>
+  </div>
+</details>
+{% if nav.show_ops %}
+<details class="nav-group">
+  <summary class="nav-group-trigger">Ops &amp; Changes</summary>
+  <div class="nav-group-menu">
+    {% if nav.can_cmdb %}<a href="/cmdb">CMDB Explorer</a>{% endif %}
+    {% if nav.can_workflows %}<a href="/workflows">Workflows &amp; Approvals</a>{% endif %}
+    {% if nav.can_projects %}<a href="/projects">Projects &amp; Freezes</a>{% endif %}
+  </div>
+</details>
+{% endif %}
+{% if nav.show_security %}
+<details class="nav-group">
+  <summary class="nav-group-trigger">Security &amp; AI</summary>
+  <div class="nav-group-menu">
+    {% if nav.can_vault %}<a href="/vault">Ephemeral Vault</a>{% endif %}
+    {% if nav.can_siem %}<a href="/admin/siem">SIEM &amp; Compliance</a>{% endif %}
+    {% if nav.can_finops %}<a href="/admin/finops">AI FinOps</a>{% endif %}
+  </div>
+</details>
+{% endif %}
+{% if nav.show_admin %}
+<details class="nav-group">
+  <summary class="nav-group-trigger">Administration</summary>
+  <div class="nav-group-menu">
+    {% if nav.can_entity_admin %}<a href="/admin/entities">Entities</a>{% endif %}
+    {% if nav.can_entity_admin %}<a href="/admin/users">Users</a>{% endif %}
+    {% if nav.can_entity_admin %}<a href="/admin/roles">Roles &amp; RBAC</a>{% endif %}
+    {% if nav.can_audit %}<a href="/admin/audit">Audit Trail</a>{% endif %}
+  </div>
+</details>
+{% endif %}
+{% else %}
+<span class="muted-nav">{{ username }}</span>
+<a href="/portal">My Requests</a>
+<a href="/forms">Service Catalog</a>
+<a href="/kb">Help Articles</a>
+{% endif %}
+{% endblock %}
 {% block content %}
+{% if show_console %}
 <div class="kpi-row">
   <div class="kpi">
     <div class="kpi-label">Authorized Articles</div>
@@ -19,6 +69,7 @@
     <div class="kpi-value">Active</div>
   </div>
 </div>
+{% endif %}
 
 {% if !message.is_empty() %}
 <div class="alert alert-info">{{ message }}</div>
@@ -28,9 +79,9 @@
 {% endif %}
 
 <div class="card">
-  <h1 class="card-title">Knowledge Base Explorer (ACL-First Native FTS)</h1>
+  <h1 class="card-title">{% if show_console %}Knowledge Base Explorer{% else %}Help Articles &amp; Guides{% endif %}</h1>
   <form class="toolbar" method="get" action="/kb">
-    <input class="form-control" type="search" name="q" value="{{ q }}" placeholder="Search articles, runbooks, tags (SQLite FTS5 / PostgreSQL tsvector)..." aria-label="Search knowledge base">
+    <input class="form-control" type="search" name="q" value="{{ q }}" placeholder="Search help articles, runbooks, or tags..." aria-label="Search knowledge base">
     <button class="btn btn-primary" type="submit">Search KB</button>
     {% if !q.is_empty() %}
     <a class="btn btn-secondary" href="/kb">Reset</a>
@@ -54,8 +105,11 @@
           <span class="badge">v{{ art.version }}</span>
         </div>
       </div>
-      <div class="mono muted">{{ art.entity_path }} · slug: {{ art.slug }} · updated {{ art.updated_at }}</div>
-      <p class="kb-body">{{ art.body_md }}</p>
+      <div class="mono muted">{% if show_console %}{{ art.entity_path }} · slug: {{ art.slug }} · {% endif %}updated {{ art.updated_at }}</div>
+      <div class="kb-body md-source" data-md-render="true">{{ art.body_md }}</div>
+      <div class="inline-actions">
+        <button class="btn btn-secondary btn-sm" type="button" data-kb-read-btn data-kb-title="{{ art.title }}" data-kb-meta="{% if show_console %}{{ art.entity_path }} · {% endif %}v{{ art.version }} · updated {{ art.updated_at }}" data-kb-tags="{{ art.tags_csv }}">Read Full Article</button>
+      </div>
       {% if !art.tags_csv.is_empty() %}
       <div class="muted">Tags: <span class="mono">{{ art.tags_csv }}</span></div>
       {% endif %}
@@ -82,7 +136,7 @@
           </div>
           <div class="form-group">
             <label class="form-label" for="kb-edit-body-{{ art.id }}">Markdown Body</label>
-            <textarea class="form-control" id="kb-edit-body-{{ art.id }}" name="body_md" rows="4" required>{{ art.body_md }}</textarea>
+            <textarea class="form-control" id="kb-edit-body-{{ art.id }}" name="body_md" rows="8" required>{{ art.body_md }}</textarea>
           </div>
           <button class="btn btn-primary btn-sm" type="submit">Save Revision</button>
         </form>
@@ -138,4 +192,16 @@
   </form>
 </div>
 {% endif %}
+
+<dialog class="kb-reader-dialog" id="kb-reader-dialog" aria-labelledby="kb-reader-title">
+  <div class="shortcuts-dialog-header">
+    <div>
+      <h2 class="card-title" id="kb-reader-title">Article Reader</h2>
+      <div class="mono muted" id="kb-reader-meta"></div>
+    </div>
+    <button class="btn btn-secondary btn-sm" type="button" id="kb-reader-close" aria-label="Close article reader">Close</button>
+  </div>
+  <div class="muted" id="kb-reader-tags"></div>
+  <div class="kb-reader-body md-rendered" id="kb-reader-body"></div>
+</dialog>
 {% endblock %}

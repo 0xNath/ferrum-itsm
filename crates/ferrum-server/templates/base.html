@@ -19,16 +19,45 @@
     <nav class="navbar-nav" id="navbar-menu" aria-label="Primary navigation">
       {% block nav %}
       <a href="/tickets">Console</a>
-      <a href="/kb">KB</a>
-      <a href="/cmdb">CMDB</a>
-      <a href="/workflows">Workflows</a>
-      <a href="/forms">Forms</a>
-      <a href="/projects">Projects</a>
-      <a href="/portal">Portal</a>
-      <a href="/vault">Vault</a>
-      <a href="/admin/siem">SIEM</a>
-      <a href="/admin/finops">FinOps</a>
-      <a href="/admin/audit">Audit</a>
+      <details class="nav-group">
+        <summary class="nav-group-trigger">Service Desk</summary>
+        <div class="nav-group-menu">
+          <a href="/kb">Knowledge Base</a>
+          <a href="/forms">Service Catalog</a>
+          <a href="/portal">Employee Portal</a>
+        </div>
+      </details>
+      {% if nav.show_ops %}
+      <details class="nav-group">
+        <summary class="nav-group-trigger">Ops &amp; Changes</summary>
+        <div class="nav-group-menu">
+          {% if nav.can_cmdb %}<a href="/cmdb">CMDB Explorer</a>{% endif %}
+          {% if nav.can_workflows %}<a href="/workflows">Workflows &amp; Approvals</a>{% endif %}
+          {% if nav.can_projects %}<a href="/projects">Projects &amp; Freezes</a>{% endif %}
+        </div>
+      </details>
+      {% endif %}
+      {% if nav.show_security %}
+      <details class="nav-group">
+        <summary class="nav-group-trigger">Security &amp; AI</summary>
+        <div class="nav-group-menu">
+          {% if nav.can_vault %}<a href="/vault">Ephemeral Vault</a>{% endif %}
+          {% if nav.can_siem %}<a href="/admin/siem">SIEM &amp; Compliance</a>{% endif %}
+          {% if nav.can_finops %}<a href="/admin/finops">AI FinOps</a>{% endif %}
+        </div>
+      </details>
+      {% endif %}
+      {% if nav.show_admin %}
+      <details class="nav-group">
+        <summary class="nav-group-trigger">Administration</summary>
+        <div class="nav-group-menu">
+          {% if nav.can_entity_admin %}<a href="/admin/entities">Entities</a>{% endif %}
+          {% if nav.can_entity_admin %}<a href="/admin/users">Users</a>{% endif %}
+          {% if nav.can_entity_admin %}<a href="/admin/roles">Roles &amp; RBAC</a>{% endif %}
+          {% if nav.can_audit %}<a href="/admin/audit">Audit Trail</a>{% endif %}
+        </div>
+      </details>
+      {% endif %}
       {% endblock %}
       <div class="navbar-actions">
         <button class="btn btn-ghost btn-sm" type="button" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
@@ -45,8 +74,8 @@
     <div class="container app-footer-inner">
       <span>Ferrum ITSM</span>
       <span class="inline-actions">
-        <span class="muted">Press <kbd>/</kbd> to search</span>
-        <button class="btn btn-secondary btn-sm" type="button" id="shortcuts-trigger">Shortcuts (?)</button>
+        <span class="muted footer-shortcut-hint">Press <kbd>/</kbd> to search</span>
+        <button class="btn btn-secondary btn-sm footer-shortcut-hint" type="button" id="shortcuts-trigger">Shortcuts (?)</button>
       </span>
     </div>
   </footer>
@@ -56,19 +85,35 @@
       <button class="btn btn-secondary btn-sm" type="button" id="shortcuts-close" aria-label="Close shortcuts dialog">Close</button>
     </div>
     <div class="shortcuts-grid">
-      <div class="shortcut-row"><span>Focus search</span><span><kbd>/</kbd></span></div>
+      <div class="shortcut-row"><span>Focus search</span><span><kbd>/</kbd> / <kbd>Ctrl+K</kbd></span></div>
       <div class="shortcut-row"><span>Toggle shortcuts help</span><span><kbd>?</kbd></span></div>
       <div class="shortcut-row"><span>Close dialog / blur search</span><span><kbd>Esc</kbd></span></div>
-      <div class="shortcut-row"><span>Go to Console</span><span><kbd>g</kbd> <kbd>t</kbd></span></div>
-      <div class="shortcut-row"><span>Go to Portal</span><span><kbd>g</kbd> <kbd>p</kbd></span></div>
-      <div class="shortcut-row"><span>Go to Knowledge Base</span><span><kbd>g</kbd> <kbd>k</kbd></span></div>
-      <div class="shortcut-row"><span>Go to CMDB</span><span><kbd>g</kbd> <kbd>c</kbd></span></div>
-      <div class="shortcut-row"><span>Go to Workflows</span><span><kbd>g</kbd> <kbd>w</kbd></span></div>
-      <div class="shortcut-row"><span>Go to Forms</span><span><kbd>g</kbd> <kbd>f</kbd></span></div>
-      <div class="shortcut-row"><span>Go to Vault</span><span><kbd>g</kbd> <kbd>v</kbd></span></div>
-      <div class="shortcut-row"><span>Go to SIEM</span><span><kbd>g</kbd> <kbd>s</kbd></span></div>
-      <div class="shortcut-row"><span>Go to Audit</span><span><kbd>g</kbd> <kbd>a</kbd></span></div>
+      {% if nav.can_console %}<div class="shortcut-row" data-shortcut-route="/tickets"><span>Go to Console</span><span><kbd>g</kbd> <kbd>t</kbd></span></div>{% endif %}
+      <div class="shortcut-row" data-shortcut-route="/portal"><span>Go to Portal</span><span><kbd>g</kbd> <kbd>p</kbd></span></div>
+      <div class="shortcut-row" data-shortcut-route="/kb"><span>Go to Knowledge Base</span><span><kbd>g</kbd> <kbd>k</kbd></span></div>
+      {% if nav.can_cmdb %}<div class="shortcut-row" data-shortcut-route="/cmdb"><span>Go to CMDB</span><span><kbd>g</kbd> <kbd>c</kbd></span></div>{% endif %}
+      {% if nav.can_workflows %}<div class="shortcut-row" data-shortcut-route="/workflows"><span>Go to Workflows</span><span><kbd>g</kbd> <kbd>w</kbd></span></div>{% endif %}
+      <div class="shortcut-row" data-shortcut-route="/forms"><span>Go to Forms</span><span><kbd>g</kbd> <kbd>f</kbd></span></div>
+      {% if nav.can_vault %}<div class="shortcut-row" data-shortcut-route="/vault"><span>Go to Vault</span><span><kbd>g</kbd> <kbd>v</kbd></span></div>{% endif %}
+      {% if nav.can_siem %}<div class="shortcut-row" data-shortcut-route="/admin/siem"><span>Go to SIEM</span><span><kbd>g</kbd> <kbd>s</kbd></span></div>{% endif %}
+      {% if nav.can_entity_admin %}<div class="shortcut-row" data-shortcut-route="/admin/entities"><span>Go to Entities</span><span><kbd>g</kbd> <kbd>e</kbd></span></div>{% endif %}
+      {% if nav.can_entity_admin %}<div class="shortcut-row" data-shortcut-route="/admin/users"><span>Go to Users</span><span><kbd>g</kbd> <kbd>u</kbd></span></div>{% endif %}
+      {% if nav.can_entity_admin %}<div class="shortcut-row" data-shortcut-route="/admin/roles"><span>Go to Roles</span><span><kbd>g</kbd> <kbd>r</kbd></span></div>{% endif %}
+      {% if nav.can_audit %}<div class="shortcut-row" data-shortcut-route="/admin/audit"><span>Go to Audit</span><span><kbd>g</kbd> <kbd>a</kbd></span></div>{% endif %}
     </div>
+  </dialog>
+  <dialog class="shortcuts-dialog" id="quick-search-dialog" aria-labelledby="quick-search-title">
+    <div class="shortcuts-dialog-header">
+      <h2 class="card-title" id="quick-search-title">Quick Search</h2>
+      <button class="btn btn-secondary btn-sm" type="button" id="quick-search-close" aria-label="Close quick search">Close</button>
+    </div>
+    <form class="quick-search-form" id="quick-search-form" method="get" action="/tickets">
+      <input class="form-control" id="quick-search-input" type="search" name="q" placeholder="Search tickets or knowledge base..." aria-label="Quick search" required>
+      <div class="inline-actions">
+        <button class="btn btn-primary btn-sm" type="submit" id="quick-search-tickets-btn">Search Tickets</button>
+        <button class="btn btn-secondary btn-sm" type="submit" formaction="/kb" id="quick-search-kb-btn">Search KB</button>
+      </div>
+    </form>
   </dialog>
   <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="false"></div>
   <script src="/static/js/app.js" defer></script>

@@ -67,9 +67,10 @@
   <div class="wf-canvas-wrap">
     <svg id="wf-svg-canvas" class="wf-svg-canvas" viewBox="0 0 1440 340" role="img" aria-label="Workflow DAG Canvas"></svg>
   </div>
+  <div class="wf-node-inspector muted" id="wf-node-inspector" aria-live="polite">Click any workflow node on the canvas to inspect its configuration and outgoing transitions.</div>
 </div>
 
-<section class="card" aria-labelledby="wf-approvals-heading">
+<section class="card" id="approvals" aria-labelledby="wf-approvals-heading">
   <h2 class="card-title" id="wf-approvals-heading">Pending Human Approvals Inbox</h2>
   <div class="table-wrap">
     <table class="table">
@@ -77,6 +78,7 @@
       <thead>
         <tr>
           <th>Workflow</th>
+          <th>Target</th>
           <th>Step Node</th>
           <th>Approver Role</th>
           <th>Quorum</th>
@@ -88,30 +90,31 @@
       <tbody>
         {% if pending_approvals.is_empty() %}
         <tr>
-          <td colspan="7" class="muted">No pending approvals in your entity scope.</td>
+          <td colspan="8" class="muted">No pending approvals in your entity scope.</td>
         </tr>
         {% else %}
         {% for item in pending_approvals %}
         <tr>
           <td class="mono">{{ item.workflow_slug }}</td>
+          <td>
+            {% match item.target_href %}
+            {% when Some with (href) %}
+            <a href="{{ href }}">{{ item.target_label }}</a>
+            {% when None %}
+            <span class="mono muted">{{ item.target_label }}</span>
+            {% endmatch %}
+          </td>
           <td><span class="badge">{{ item.node_id }}</span></td>
           <td><span class="badge badge-medium">{{ item.approver_role }}</span></td>
           <td class="mono">{{ item.quorum_progress }}</td>
           <td class="mono">{{ item.entity_path }}</td>
           <td class="muted">{{ item.due_at }}</td>
           <td>
-            <div class="inline-actions">
-              <form method="post" action="/approvals/{{ item.approval_id }}/decide">
-                <input type="hidden" name="decision" value="approve">
-                <input type="hidden" name="comment" value="Approved via inbox">
-                <button class="btn btn-primary btn-sm" type="submit">Approve</button>
-              </form>
-              <form method="post" action="/approvals/{{ item.approval_id }}/decide">
-                <input type="hidden" name="decision" value="reject">
-                <input type="hidden" name="comment" value="Rejected via inbox">
-                <button class="btn btn-danger btn-sm" type="submit">Reject</button>
-              </form>
-            </div>
+            <form method="post" action="/approvals/{{ item.approval_id }}/decide" class="approval-decision-form">
+              <input class="form-control form-control-sm" type="text" name="comment" placeholder="Decision note (optional)..." maxlength="240" aria-label="Decision rationale for {{ item.workflow_slug }} {{ item.node_id }}">
+              <button class="btn btn-primary btn-sm" type="submit" name="decision" value="approve">Approve</button>
+              <button class="btn btn-danger btn-sm" type="submit" name="decision" value="reject">Reject</button>
+            </form>
           </td>
         </tr>
         {% endfor %}

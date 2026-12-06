@@ -1,11 +1,65 @@
 {% extends "base.html" %}
-{% block title %}Self-Service Dynamic Forms - Ferrum ITSM{% endblock %}
+{% block title %}Service Catalog - Ferrum ITSM{% endblock %}
+{% block nav %}
+{% if show_console %}
+<a href="/tickets">Console</a>
+<details class="nav-group">
+  <summary class="nav-group-trigger">Service Desk</summary>
+  <div class="nav-group-menu">
+    <a href="/kb">Knowledge Base</a>
+    <a href="/forms">Service Catalog</a>
+    <a href="/portal">Employee Portal</a>
+  </div>
+</details>
+{% if nav.show_ops %}
+<details class="nav-group">
+  <summary class="nav-group-trigger">Ops &amp; Changes</summary>
+  <div class="nav-group-menu">
+    {% if nav.can_cmdb %}<a href="/cmdb">CMDB Explorer</a>{% endif %}
+    {% if nav.can_workflows %}<a href="/workflows">Workflows &amp; Approvals</a>{% endif %}
+    {% if nav.can_projects %}<a href="/projects">Projects &amp; Freezes</a>{% endif %}
+  </div>
+</details>
+{% endif %}
+{% if nav.show_security %}
+<details class="nav-group">
+  <summary class="nav-group-trigger">Security &amp; AI</summary>
+  <div class="nav-group-menu">
+    {% if nav.can_vault %}<a href="/vault">Ephemeral Vault</a>{% endif %}
+    {% if nav.can_siem %}<a href="/admin/siem">SIEM &amp; Compliance</a>{% endif %}
+    {% if nav.can_finops %}<a href="/admin/finops">AI FinOps</a>{% endif %}
+  </div>
+</details>
+{% endif %}
+{% if nav.show_admin %}
+<details class="nav-group">
+  <summary class="nav-group-trigger">Administration</summary>
+  <div class="nav-group-menu">
+    {% if nav.can_entity_admin %}<a href="/admin/entities">Entities</a>{% endif %}
+    {% if nav.can_entity_admin %}<a href="/admin/users">Users</a>{% endif %}
+    {% if nav.can_entity_admin %}<a href="/admin/roles">Roles &amp; RBAC</a>{% endif %}
+    {% if nav.can_audit %}<a href="/admin/audit">Audit Trail</a>{% endif %}
+  </div>
+</details>
+{% endif %}
+{% else %}
+<span class="muted-nav">{{ username }}</span>
+<a href="/portal">My Requests</a>
+<a href="/forms">Service Catalog</a>
+<a href="/kb">Help Articles</a>
+{% endif %}
+{% endblock %}
 {% block content %}
 <div class="card">
-  <h1 class="card-title">Self-Service Dynamic Form Catalog</h1>
-  <p class="muted">Submit a structured request below. Typed answers are validated server-side, mapped into <code>form.*</code>, create a linked Ticket/Change, and automatically launch the attached DAG approval workflow.</p>
+  <h1 class="card-title">{% if show_console %}Service Catalog &amp; Dynamic Forms{% else %}Service Catalog{% endif %}</h1>
+  <p class="muted">{% if show_console %}Submit a structured request below. Typed answers create a linked Ticket/Change and launch the attached approval workflow.{% else %}Choose a service request form below. Your submission automatically opens a tracked request and routes any required approvals.{% endif %}</p>
   {% if !message.is_empty() %}
-  <div class="alert alert-info">{{ message }}</div>
+  <div class="alert alert-info">
+    {{ message }}
+    {% if let Some(href) = created_ticket_href %}
+    — <a href="{{ href }}"><strong>View Request{% if let Some(num) = created_ticket_number %} #{{ num }}{% endif %} &rarr;</strong></a>
+    {% endif %}
+  </div>
   {% endif %}
 </div>
 
@@ -19,7 +73,7 @@
   <div class="card form-catalog-card">
     <div class="ticket-card-meta">
       <span class="badge badge-medium">{{ form.target_kind }}</span>
-      <span class="mono muted">{{ form.entity_path }}</span>
+      {% if show_console %}<span class="mono muted">{{ form.entity_path }}</span>{% endif %}
     </div>
     <h2 class="card-title">{{ form.name }}</h2>
     <p class="muted">{{ form.description }}</p>
@@ -38,8 +92,8 @@
         </select>
         {% else if q.kind == "boolean" %}
         <select class="form-control" id="{{ form.slug }}_{{ q.key }}" name="{{ q.key }}">
+          <option value="false" selected>No</option>
           <option value="true">Yes</option>
-          <option value="false">No</option>
         </select>
         {% else if q.kind == "number" %}
         <input class="form-control" id="{{ form.slug }}_{{ q.key }}" name="{{ q.key }}" type="number" step="any" placeholder="{{ q.placeholder }}" {% if q.required %}required{% endif %}>
@@ -48,7 +102,7 @@
         {% endif %}
       </div>
       {% endfor %}
-      <button class="btn btn-primary" type="submit">Submit &amp; Launch Workflow</button>
+      <button class="btn btn-primary" type="submit">{% if show_console %}Submit &amp; Launch Workflow{% else %}Submit Request{% endif %}</button>
     </form>
   </div>
   {% endfor %}

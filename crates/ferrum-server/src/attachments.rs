@@ -94,6 +94,92 @@ fn ticket_error_status(err: TicketError) -> (StatusCode, String) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn store_ticket_attachment(
+    state: &AppState,
+    ctx: &ferrum_core::AuthorizedContext,
+    ticket: &ferrum_tickets::Ticket,
+    raw_filename: &str,
+    content_type: String,
+    mut data: Vec<u8>,
+    is_private: bool,
+) -> Result<AttachmentRecord, (StatusCode, String)> {
+    let filename = sanitize_filename(raw_filename);
+    if data.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "empty attachment not allowed".into(),
+        ));
+    }
+
+    let mut redacted_count = 0i32;
+    if is_scannable_text(&filename, &content_type)
+        && let Ok(text) = std::str::from_utf8(&data)
+    {
+        match state.scan_text(ticket.entity_path.as_str(), text) {
+            Ok((clean, count)) => {
+                data = clean.into_bytes();
+                redacted_count = count as i32;
+            }
+            Err(reason) => {
+                return Err((StatusCode::UNPROCESSABLE_ENTITY, reason));
+            }
+        }
+    }
+
+    let meta = state.blobs.put(&data).await.map_err(|e| match e {
+        BlobError::TooLarge { size, max } => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("attachment size {size} exceeds limit {max} bytes"),
+        ),
+        other => (StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
+    })?;
+
+    let now = Utc::now();
+    let record = AttachmentRecord {
+        id: Uuid::new_v4(),
+        ticket_id: ticket.id,
+        entity_id: ticket.entity_id,
+        uploaded_by: ctx.user_id,
+        filename: filename.clone(),
+        content_type,
+        size_bytes: meta.size_bytes as i64,
+        sha256: meta.sha256.clone(),
+        is_private,
+        redacted_count,
+        created_at: now,
+    };
+
+    state
+        .db
+        .create_attachment(&record)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let _ = state
+        .db
+        .append_audit(NewAuditEntry {
+            actor_id: Some(ctx.user_id),
+            entity_path: ticket.entity_path.as_str().to_string(),
+            action: "attachment.upload".into(),
+            target_type: "attachment".into(),
+            target_id: record.id.to_string(),
+            payload_json: json!({
+                "ticket_id": ticket.id,
+                "filename": record.filename,
+                "size_bytes": record.size_bytes,
+                "sha256": record.sha256,
+                "is_private": record.is_private,
+                "redacted_count": record.redacted_count,
+            })
+            .to_string(),
+            created_at: now,
+        })
+        .await;
+
+    Ok(record)
+}
+
 async fn handle_upload(
     state: AppState,
     headers: HeaderMap,
@@ -162,81 +248,23 @@ async fn handle_upload(
         return (StatusCode::FORBIDDEN, e.to_string()).into_response();
     }
 
-    let Some(mut data) = file_bytes else {
+    let Some(data) = file_bytes else {
         return (StatusCode::BAD_REQUEST, "missing 'file' multipart field").into_response();
     };
-    if data.is_empty() {
-        return (StatusCode::BAD_REQUEST, "empty attachment not allowed").into_response();
-    }
-
-    let mut redacted_count = 0i32;
-    if is_scannable_text(&filename, &content_type)
-        && let Ok(text) = std::str::from_utf8(&data)
-    {
-        match state.scan_text(ticket.entity_path.as_str(), text) {
-            Ok((clean, count)) => {
-                data = clean.into_bytes();
-                redacted_count = count as i32;
-            }
-            Err(reason) => {
-                return (StatusCode::UNPROCESSABLE_ENTITY, reason).into_response();
-            }
-        }
-    }
-
-    let meta = match state.blobs.put(&data).await {
-        Ok(m) => m,
-        Err(BlobError::TooLarge { size, max }) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                format!("attachment size {size} exceeds limit {max} bytes"),
-            )
-                .into_response();
-        }
-        Err(e) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
-        }
-    };
-
-    let now = Utc::now();
-    let record = AttachmentRecord {
-        id: Uuid::new_v4(),
-        ticket_id: ticket.id,
-        entity_id: ticket.entity_id,
-        uploaded_by: ctx.user_id,
-        filename: filename.clone(),
-        content_type: content_type.clone(),
-        size_bytes: meta.size_bytes as i64,
-        sha256: meta.sha256.clone(),
+    let record = match store_ticket_attachment(
+        &state,
+        &ctx,
+        &ticket,
+        &filename,
+        content_type,
+        data,
         is_private,
-        redacted_count,
-        created_at: now,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err((status, msg)) => return (status, msg).into_response(),
     };
-
-    if let Err(e) = state.db.create_attachment(&record).await {
-        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
-    }
-
-    let _ = state
-        .db
-        .append_audit(NewAuditEntry {
-            actor_id: Some(ctx.user_id),
-            entity_path: ticket.entity_path.as_str().to_string(),
-            action: "attachment.upload".into(),
-            target_type: "attachment".into(),
-            target_id: record.id.to_string(),
-            payload_json: json!({
-                "ticket_id": ticket.id,
-                "filename": record.filename,
-                "size_bytes": record.size_bytes,
-                "sha256": record.sha256,
-                "is_private": record.is_private,
-                "redacted_count": record.redacted_count,
-            })
-            .to_string(),
-            created_at: now,
-        })
-        .await;
 
     if wants_json(&headers) {
         return (StatusCode::CREATED, Json(record)).into_response();

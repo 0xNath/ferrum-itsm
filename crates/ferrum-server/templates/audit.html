@@ -1,78 +1,103 @@
 {% extends "base.html" %}
-{% block title %}Entities & Audit Chain - Ferrum ITSM{% endblock %}
+{% block title %}Audit Trail &amp; Hash Chain - Ferrum ITSM{% endblock %}
 {% block content %}
 <div class="card">
-  <h1 class="card-title">Audit Hash Chain Integrity</h1>
+  <div class="wf-header">
+    <div>
+      <h1 class="card-title">Audit Hash Chain Integrity</h1>
+      <p class="muted">Tamper-evident sequential SHA-256 log, newest events first. Manage organizational entities on the <a href="/admin/entities">Entities console</a>.</p>
+    </div>
+    <span class="mono muted">Showing {{ showing_from }}–{{ showing_to }} of {{ total_filtered }}</span>
+  </div>
   {% if chain_valid %}
-  <div class="alert alert-success">SHA-256 hash chain verified: {{ entries.len() }} entries intact.</div>
+  <div class="alert alert-success">SHA-256 hash chain verified: {{ chain_total_count }} entries intact.</div>
   {% else %}
   <div class="alert alert-danger">Hash chain verification failed: {{ chain_error }}</div>
   {% endif %}
 </div>
 
-<section class="card" aria-labelledby="audit-entities-heading">
-  <h2 class="card-title" id="audit-entities-heading">Entity Hierarchy (Materialized Paths)</h2>
+<section class="card" aria-labelledby="audit-trail-heading">
+  <h2 class="card-title" id="audit-trail-heading">Audit Trail</h2>
+  <form class="toolbar" method="get" action="/admin/audit">
+    <input class="form-control" type="search" name="q" value="{{ filter_q }}" placeholder="Search seq, action, actor, target, or hash..." aria-label="Search audit entries">
+    <select class="form-control" name="entity" aria-label="Filter by entity">
+      <option value="">All Visible Entities</option>
+      {% for e in entities %}
+      <option value="{{ e.path }}" {% if filter_entity == e.path.as_str() %}selected{% endif %}>{{ e.name }} ({{ e.path }})</option>
+      {% endfor %}
+    </select>
+    <select class="form-control" name="action" aria-label="Filter by action">
+      <option value="">All Actions</option>
+      {% for act in actions %}
+      <option value="{{ act }}" {% if filter_action == *act %}selected{% endif %}>{{ act }}</option>
+      {% endfor %}
+    </select>
+    <select class="form-control" name="actor" aria-label="Filter by actor">
+      <option value="">All Actors</option>
+      <option value="system" {% if filter_actor == "system" %}selected{% endif %}>System</option>
+      {% for a in actors %}
+      <option value="{{ a.id }}" {% if filter_actor == a.id %}selected{% endif %}>{{ a.name }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn btn-primary" type="submit">Filter</button>
+    <a class="btn btn-secondary" href="/admin/audit">Reset</a>
+  </form>
+
   <div class="table-wrap">
     <table class="table">
-      <caption class="sr-only">Entity hierarchy</caption>
+      <caption class="sr-only">SHA-256 audit trail ordered newest first</caption>
       <thead>
         <tr>
-          <th>Name</th>
-          <th>Slug</th>
-          <th>Materialized Path</th>
+          <th>Seq</th>
+          <th>Timestamp (UTC)</th>
+          <th>Actor</th>
+          <th>Entity</th>
+          <th>Action</th>
+          <th>Target</th>
+          <th>SHA-256 Hash</th>
         </tr>
       </thead>
       <tbody>
-        {% if entities.is_empty() %}
+        {% if entries.is_empty() %}
         <tr>
-          <td colspan="3" class="muted">No entities registered.</td>
+          <td colspan="7" class="muted">No audit trail entries match the active filters.</td>
         </tr>
         {% else %}
-        {% for e in entities %}
+        {% for entry in entries %}
         <tr>
-          <td>{{ e.name }}</td>
-          <td class="mono">{{ e.slug }}</td>
-          <td class="mono">{{ e.path }}</td>
+          <td class="mono">#{{ entry.seq }}</td>
+          <td class="mono muted">{{ entry.created_at }}</td>
+          <td>{{ entry.actor_name }}</td>
+          <td class="mono">{{ entry.entity_path }}</td>
+          <td><span class="badge">{{ entry.action }}</span></td>
+          <td class="mono audit-target-cell" title="{{ entry.target_type }}:{{ entry.target_id }}">{{ entry.target_type }}:{{ entry.target_id }}</td>
+          <td class="hash-cell">
+            <span class="mono muted" title="{{ entry.entry_hash }}">{{ entry.hash_short }}…</span>
+            <button class="btn btn-ghost btn-sm" type="button" data-copy-text="{{ entry.entry_hash }}" aria-label="Copy SHA-256 hash for entry {{ entry.seq }}">Copy</button>
+          </td>
         </tr>
         {% endfor %}
         {% endif %}
       </tbody>
     </table>
   </div>
-</section>
 
-<section class="card" aria-labelledby="audit-trail-heading">
-  <h2 class="card-title" id="audit-trail-heading">Audit Trail</h2>
-  <div class="table-wrap">
-    <table class="table">
-      <caption class="sr-only">SHA-256 audit trail</caption>
-      <thead>
-        <tr>
-          <th>Seq</th>
-          <th>Entity</th>
-          <th>Action</th>
-          <th>Target</th>
-          <th>Hash (prefix)</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% if entries.is_empty() %}
-        <tr>
-          <td colspan="5" class="muted">No audit trail entries recorded yet.</td>
-        </tr>
-        {% else %}
-        {% for entry in entries %}
-        <tr>
-          <td class="mono">{{ entry.seq }}</td>
-          <td class="mono">{{ entry.entity_path }}</td>
-          <td>{{ entry.action }}</td>
-          <td class="mono">{{ entry.target_type }}:{{ entry.target_id }}</td>
-          <td class="mono">{{ entry.entry_hash }}</td>
-        </tr>
-        {% endfor %}
-        {% endif %}
-      </tbody>
-    </table>
+  <div class="pagination-bar">
+    <span class="muted">Page {{ page }} of {{ total_pages }}</span>
+    <div class="inline-actions">
+      {% match prev_href %}
+      {% when Some with (href) %}
+      <a class="btn btn-secondary btn-sm" href="{{ href }}">Previous</a>
+      {% when None %}
+      <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true">Previous</span>
+      {% endmatch %}
+      {% match next_href %}
+      {% when Some with (href) %}
+      <a class="btn btn-secondary btn-sm" href="{{ href }}">Next</a>
+      {% when None %}
+      <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true">Next</span>
+      {% endmatch %}
+    </div>
   </div>
 </section>
 {% endblock %}

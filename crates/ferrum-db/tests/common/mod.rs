@@ -552,6 +552,10 @@ pub async fn cmdb_scenario(db: &Database) {
     db.create_ci_relation(&rel).await.unwrap();
     // Duplicate relation is idempotent
     db.create_ci_relation(&rel).await.unwrap();
+    assert_eq!(
+        db.get_ci_relation(rel.id).await.unwrap().unwrap().id,
+        rel.id
+    );
     assert!(
         db.list_ci_relations()
             .await
@@ -559,6 +563,17 @@ pub async fn cmdb_scenario(db: &Database) {
             .iter()
             .any(|r| r.id == rel.id)
     );
+    let tmp_rel = CiRelationRecord {
+        id: Uuid::new_v4(),
+        source_ci_id: srv.id,
+        target_ci_id: svc.id,
+        relation_kind: "RunsOn".into(),
+        created_at: now,
+    };
+    db.create_ci_relation(&tmp_rel).await.unwrap();
+    assert!(db.delete_ci_relation(tmp_rel.id).await.unwrap());
+    assert!(!db.delete_ci_relation(tmp_rel.id).await.unwrap());
+    assert!(db.get_ci_relation(tmp_rel.id).await.unwrap().is_none());
 
     db.link_ticket_ci(t.id, srv.id, now).await.unwrap();
     db.link_ticket_ci(t.id, srv.id, now).await.unwrap();
@@ -567,6 +582,10 @@ pub async fn cmdb_scenario(db: &Database) {
     assert_eq!(linked_cis[0].id, srv.id);
     let linked_tickets = db.list_ticket_ids_for_ci(srv.id).await.unwrap();
     assert_eq!(linked_tickets, vec![t.id]);
+    assert!(db.unlink_ticket_ci(t.id, srv.id).await.unwrap());
+    assert!(!db.unlink_ticket_ci(t.id, srv.id).await.unwrap());
+    assert!(db.list_cis_for_ticket(t.id).await.unwrap().is_empty());
+    db.link_ticket_ci(t.id, srv.id, now).await.unwrap();
 
     let finding = DriftFindingRecord {
         id: Uuid::new_v4(),
@@ -734,6 +753,10 @@ pub async fn workflows_scenario(db: &Database) {
         created_at: now,
     };
     db.create_freeze_window(&fw).await.unwrap();
+    assert_eq!(
+        db.get_freeze_window(fw.id).await.unwrap().unwrap().id,
+        fw.id
+    );
     assert!(
         db.list_freeze_windows()
             .await
@@ -741,6 +764,21 @@ pub async fn workflows_scenario(db: &Database) {
             .iter()
             .any(|w| w.id == fw.id)
     );
+    let tmp_fw = FreezeWindowRecord {
+        id: Uuid::new_v4(),
+        entity_id: e.id,
+        entity_path: e.path.as_str().to_string(),
+        name: "Temp Freeze".into(),
+        reason: "Temporary test".into(),
+        starts_at: now,
+        ends_at: now + Duration::hours(2),
+        enforcement: "warn".into(),
+        created_at: now,
+    };
+    db.create_freeze_window(&tmp_fw).await.unwrap();
+    assert!(db.delete_freeze_window(tmp_fw.id).await.unwrap());
+    assert!(!db.delete_freeze_window(tmp_fw.id).await.unwrap());
+    assert!(db.get_freeze_window(tmp_fw.id).await.unwrap().is_none());
 
     let proj = ProjectRecord {
         id: Uuid::new_v4(),
@@ -1044,4 +1082,89 @@ pub async fn vault_siem_scenario(db: &Database) {
     );
     assert!(db.remove_legal_hold(audit.seq).await.unwrap());
     assert!(db.get_legal_hold(audit.seq).await.unwrap().is_none());
+}
+
+pub async fn entity_rename_scenario(db: &Database) {
+    let suffix = Uuid::new_v4().simple().to_string();
+    let slug = format!("org-{suffix}");
+    let created = entity(db, None, &slug).await;
+    assert_eq!(created.name, slug);
+
+    assert!(
+        db.update_entity_name(created.id, "Renamed Org Display Name")
+            .await
+            .unwrap()
+    );
+    let loaded = db.get_entity(created.id).await.unwrap().unwrap();
+    assert_eq!(loaded.name, "Renamed Org Display Name");
+    assert_eq!(loaded.slug, slug);
+    assert_eq!(loaded.path, created.path);
+
+    // Updating a non-existent entity ID returns false cleanly.
+    assert!(
+        !db.update_entity_name(Uuid::new_v4(), "Ghost Org")
+            .await
+            .unwrap()
+    );
+}
+
+pub async fn iam_repo_scenario(db: &Database) {
+    let suffix = Uuid::new_v4().simple().to_string();
+    let e = entity(db, None, &format!("iam{}", &suffix[..8])).await;
+    let u = user(db, &format!("iamuser_{}", &suffix[..8])).await;
+    let role = Role {
+        id: Uuid::new_v4(),
+        name: format!("iamrole_{}", &suffix[..8]),
+        permissions: BTreeSet::from([Permission::TicketRead, Permission::KbRead]),
+    };
+    db.create_role(&role).await.unwrap();
+
+    assert_eq!(
+        db.get_role_by_id(role.id).await.unwrap().unwrap().name,
+        role.name
+    );
+    assert!(
+        db.list_roles()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == role.id)
+    );
+
+    assert!(
+        db.update_user_profile(u.id, "Updated Display", "updated@example.test", false)
+            .await
+            .unwrap()
+    );
+    assert!(db.update_user_password(u.id, "newhash_stub").await.unwrap());
+    let reloaded = db.get_user_by_id(u.id).await.unwrap().unwrap();
+    assert_eq!(reloaded.display_name, "Updated Display");
+    assert_eq!(reloaded.email, "updated@example.test");
+    assert!(!reloaded.active);
+    assert_eq!(reloaded.password_hash, "newhash_stub");
+
+    db.assign_role(u.id, e.id, role.id, true).await.unwrap();
+    let all = db.list_all_role_assignments().await.unwrap();
+    let assignment = all
+        .into_iter()
+        .find(|a| a.user_id == u.id && a.entity_id == e.id && a.role_id == role.id)
+        .unwrap();
+    assert!(assignment.recursive);
+    assert_eq!(assignment.role_name, role.name);
+    assert_eq!(
+        db.get_role_assignment(assignment.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        assignment.id
+    );
+    assert!(db.delete_role_assignment(assignment.id).await.unwrap());
+    assert!(!db.delete_role_assignment(assignment.id).await.unwrap());
+    assert!(
+        db.get_role_assignment(assignment.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

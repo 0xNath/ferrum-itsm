@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}Entities & Hierarchy - Ferrum ITSM{% endblock %}
+{% block content %}
+<div class="kpi-row">
+  <div class="kpi">
+    <div class="kpi-label">Visible Entities</div>
+    <div class="kpi-value">{{ entities.len() }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Access Model</div>
+    <div class="kpi-value">Materialized Path</div>
+  </div>
+</div>
+
+{% match flash_error %}
+{% when Some with (msg) %}
+<div class="alert alert-danger">{{ msg }}</div>
+{% when None %}{% endmatch %}
+
+<section class="card" aria-labelledby="create-entity-heading">
+  <h1 class="card-title" id="create-entity-heading">Create Child Entity</h1>
+  <p class="muted">Materialized paths isolate tickets, CMDB items, knowledge base articles, vaults, and audit entries across organizational boundaries. Slugs become immutable path segments (<code>a-z</code>, <code>0-9</code>, <code>-</code>).</p>
+  {% if entities.is_empty() %}
+  <p class="muted">No parent entities are currently within your <code>entity:admin</code> scope.</p>
+  {% else %}
+  <form method="post" action="/admin/entities">
+    <div class="grid-3">
+      <div class="form-group">
+        <label class="form-label" for="parent_id">Parent Entity</label>
+        <select class="form-control" id="parent_id" name="parent_id" required>
+          {% for e in entities %}
+          <option value="{{ e.id }}">{{ e.name }} ({{ e.path }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="slug">Slug</label>
+        <input class="form-control" id="slug" name="slug" type="text" placeholder="acme-eu" maxlength="64" pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="name">Display Name</label>
+        <input class="form-control" id="name" name="name" type="text" placeholder="Acme Europe" maxlength="120" required>
+      </div>
+    </div>
+    <button class="btn btn-primary" type="submit">Create Entity</button>
+  </form>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="entities-table-heading">
+  <h2 class="card-title" id="entities-table-heading">Entity Hierarchy</h2>
+  <div class="table-wrap">
+    <table class="table">
+      <caption class="sr-only">Organizational entity hierarchy</caption>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Slug</th>
+          <th>Materialized Path</th>
+          <th>Parent</th>
+          <th>Depth</th>
+          <th>Created</th>
+          <th>Rename</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if entities.is_empty() %}
+        <tr>
+          <td colspan="7" class="muted">No entities registered within your entity:admin scope.</td>
+        </tr>
+        {% else %}
+        {% for e in entities %}
+        <tr>
+          <td><strong>{{ e.name }}</strong></td>
+          <td class="mono">{{ e.slug }}</td>
+          <td class="mono">{{ e.path }}</td>
+          <td class="mono muted">{{ e.parent_path }}</td>
+          <td><span class="badge entity-depth-badge">L{{ e.depth }}</span></td>
+          <td class="muted">{{ e.created_at }}</td>
+          <td>
+            <form class="entity-rename-form" method="post" action="/admin/entities/{{ e.id }}/rename">
+              <input class="form-control" type="text" name="name" value="{{ e.name }}" maxlength="120" aria-label="New display name for {{ e.path }}" required>
+              <button class="btn btn-secondary btn-sm" type="submit">Save</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

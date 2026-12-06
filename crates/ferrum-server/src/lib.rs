@@ -3,6 +3,8 @@
 pub mod attachments;
 pub mod backup;
 pub mod cmdb;
+pub mod entities;
+pub mod iam;
 pub mod kb_ai;
 pub mod mail;
 pub mod middleware;
@@ -19,7 +21,7 @@ use axum::http::header::ACCEPT;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::middleware as axum_mw;
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde_json::json;
 use tower_http::compression::CompressionLayer;
@@ -114,6 +116,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tickets/rows", get(routes::tickets_rows))
         .route("/tickets/{id}", get(routes::ticket_detail_page))
         .route("/tickets/{id}/status", post(routes::ticket_status_form))
+        .route("/tickets/{id}/assign", post(routes::ticket_assign_form))
+        .route("/tickets/{id}/details", post(routes::ticket_details_form))
         .route(
             "/tickets/{id}/followups",
             post(routes::ticket_followup_form),
@@ -123,16 +127,59 @@ pub fn build_router(state: AppState) -> Router {
             post(attachments::upload_ticket_attachment),
         )
         .route("/tickets/{id}/cis", post(cmdb::ticket_link_ci_form))
+        .route(
+            "/tickets/{id}/cis/{ci_id}/unlink",
+            post(cmdb::ticket_unlink_ci_form),
+        )
         .route("/attachments/{id}", get(attachments::download_attachment))
         // CMDB SSR UI
-        .route("/cmdb", get(cmdb::cmdb_explorer_page))
+        .route(
+            "/cmdb",
+            get(cmdb::cmdb_explorer_page).post(cmdb::cmdb_create_ci_form),
+        )
         .route("/cmdb/{id}", get(cmdb::cmdb_detail_page))
+        .route("/cmdb/{id}/update", post(cmdb::cmdb_update_ci_form))
+        .route(
+            "/cmdb/{id}/relations",
+            post(cmdb::cmdb_create_relation_form),
+        )
+        .route(
+            "/cmdb/{ci_id}/relations/{rel_id}/delete",
+            post(cmdb::cmdb_delete_relation_form),
+        )
         .route(
             "/cmdb/drift/{id}/reconcile",
             post(cmdb::cmdb_drift_reconcile_form),
         )
         .route("/admin/audit", get(routes::audit_page))
+        .route(
+            "/admin/entities",
+            get(entities::entities_page).post(entities::entities_create_form),
+        )
+        .route(
+            "/admin/entities/{id}/rename",
+            post(entities::entities_rename_form),
+        )
+        .route(
+            "/admin/users",
+            get(iam::users_page).post(iam::users_create_form),
+        )
+        .route("/admin/users/{id}/update", post(iam::users_update_form))
+        .route(
+            "/admin/users/{id}/password",
+            post(iam::users_reset_password_form),
+        )
+        .route("/admin/roles", get(iam::roles_page))
+        .route("/admin/roles/assign", post(iam::roles_assign_form))
+        .route(
+            "/admin/roles/assignments/{id}/revoke",
+            post(iam::roles_revoke_form),
+        )
         .route("/admin/finops", get(kb_ai::finops_page))
+        .route(
+            "/admin/finops/policies",
+            post(kb_ai::finops_upsert_policy_form),
+        )
         .route("/admin/siem", get(vault_siem::siem_page))
         .route(
             "/admin/siem/legal-hold",
@@ -165,6 +212,10 @@ pub fn build_router(state: AppState) -> Router {
             post(workflows::advance_project_ui),
         )
         .route("/freeze-windows", post(workflows::create_freeze_ui))
+        .route(
+            "/freeze-windows/{id}/cancel",
+            post(workflows::cancel_freeze_ui),
+        )
         // REST JSON API
         .route("/api/v1/auth/login", post(routes::api_login))
         .route("/api/v1/mail/ingest", post(mail::api_mail_ingest))
@@ -181,6 +232,10 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::api_list_followups).post(routes::api_create_followup),
         )
         .route("/api/v1/tickets/{id}/cis", post(cmdb::api_link_ticket_ci))
+        .route(
+            "/api/v1/tickets/{id}/cis/{ci_id}",
+            axum::routing::delete(cmdb::api_unlink_ticket_ci),
+        )
         // CMDB REST JSON API
         .route(
             "/api/v1/cmdb/cis",
@@ -191,6 +246,10 @@ pub fn build_router(state: AppState) -> Router {
             get(cmdb::api_get_ci).patch(cmdb::api_patch_ci),
         )
         .route("/api/v1/cmdb/relations", post(cmdb::api_create_relation))
+        .route(
+            "/api/v1/cmdb/relations/{id}",
+            delete(cmdb::api_delete_relation),
+        )
         .route("/api/v1/cmdb/cis/{id}/impact", get(cmdb::api_ci_impact))
         .route("/api/v1/cmdb/ingest", post(cmdb::api_cmdb_ingest))
         .route("/api/v1/cmdb/drift", get(cmdb::api_list_drift))
@@ -198,7 +257,25 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/cmdb/drift/{id}/reconcile",
             post(cmdb::api_reconcile_drift),
         )
-        .route("/api/v1/entities", get(routes::api_list_entities))
+        .route(
+            "/api/v1/entities",
+            get(routes::api_list_entities).post(entities::api_create_entity),
+        )
+        .route("/api/v1/entities/{id}", patch(entities::api_rename_entity))
+        .route(
+            "/api/v1/users",
+            get(iam::api_list_users).post(iam::api_create_user),
+        )
+        .route("/api/v1/users/{id}", patch(iam::api_patch_user))
+        .route("/api/v1/roles", get(iam::api_list_roles))
+        .route(
+            "/api/v1/roles/assignments",
+            get(iam::api_list_role_assignments).post(iam::api_assign_role),
+        )
+        .route(
+            "/api/v1/roles/assignments/{id}",
+            delete(iam::api_revoke_role_assignment),
+        )
         .route("/api/v1/audit/verify", get(routes::api_verify_audit))
         // Workflows, Forms, Projects & Freeze Windows REST JSON API
         .route(
@@ -233,6 +310,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/freeze-windows",
             get(workflows::api_list_freeze_windows).post(workflows::api_create_freeze_window),
         )
+        .route(
+            "/api/v1/freeze-windows/{id}",
+            delete(workflows::api_cancel_freeze_window),
+        )
         // Knowledge Base & Sovereign AI REST + SSE API
         .route(
             "/api/v1/kb",
@@ -254,6 +335,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/ai/finops", get(kb_ai::api_ai_finops))
         .route("/api/v1/ai/finops.csv", get(kb_ai::api_ai_finops_csv))
+        .route("/api/v1/ai/policies", put(kb_ai::api_upsert_ai_policy))
         // Ephemeral Vault & SIEM Compliance REST API
         .route(
             "/api/v1/vault/secrets",

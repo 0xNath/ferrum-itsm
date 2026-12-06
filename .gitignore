@@ -8,3 +8,4 @@
 .env
 .DS_Store
 dist/
+crates/ferrum-server/data/

@@ -35,6 +35,18 @@ pub struct UserRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoleAssignmentRecord {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub entity_id: Uuid,
+    pub entity_path: String,
+    pub role_id: Uuid,
+    pub role_name: String,
+    pub recursive: bool,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TicketRecord {
     pub id: Uuid,
     pub number: i64,
@@ -274,6 +286,7 @@ pub trait EntityRepo: Send + Sync {
     async fn get_entity(&self, id: Uuid) -> Result<Option<Entity>, DbError>;
     async fn get_entity_by_path(&self, path: &str) -> Result<Option<Entity>, DbError>;
     async fn list_entities(&self) -> Result<Vec<Entity>, DbError>;
+    async fn update_entity_name(&self, id: Uuid, name: &str) -> Result<bool, DbError>;
 }
 
 #[async_trait]
@@ -283,8 +296,18 @@ pub trait UserRepo: Send + Sync {
     async fn get_user_by_username(&self, username: &str) -> Result<Option<UserRecord>, DbError>;
     async fn get_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DbError>;
     async fn list_users(&self) -> Result<Vec<UserRecord>, DbError>;
+    async fn update_user_profile(
+        &self,
+        id: Uuid,
+        display_name: &str,
+        email: &str,
+        active: bool,
+    ) -> Result<bool, DbError>;
+    async fn update_user_password(&self, id: Uuid, password_hash: &str) -> Result<bool, DbError>;
     async fn create_role(&self, role: &Role) -> Result<(), DbError>;
     async fn get_role_by_name(&self, name: &str) -> Result<Option<Role>, DbError>;
+    async fn get_role_by_id(&self, id: Uuid) -> Result<Option<Role>, DbError>;
+    async fn list_roles(&self) -> Result<Vec<Role>, DbError>;
     async fn assign_role(
         &self,
         user_id: Uuid,
@@ -293,6 +316,9 @@ pub trait UserRepo: Send + Sync {
         recursive: bool,
     ) -> Result<(), DbError>;
     async fn list_role_assignments(&self, user_id: Uuid) -> Result<Vec<RoleAssignment>, DbError>;
+    async fn list_all_role_assignments(&self) -> Result<Vec<RoleAssignmentRecord>, DbError>;
+    async fn get_role_assignment(&self, id: Uuid) -> Result<Option<RoleAssignmentRecord>, DbError>;
+    async fn delete_role_assignment(&self, id: Uuid) -> Result<bool, DbError>;
     /// JIT-provisions the user on first SSO login and re-synchronises its SSO-managed
     /// role assignments on every login (locally assigned roles are left untouched).
     async fn upsert_oidc_user(&self, input: &OidcUserUpsert) -> Result<OidcUpsertOutcome, DbError>;
@@ -348,7 +374,9 @@ pub trait CmdbRepo: Send + Sync {
     async fn update_ci(&self, ci: &CiItemRecord) -> Result<(), DbError>;
 
     async fn create_ci_relation(&self, rel: &CiRelationRecord) -> Result<(), DbError>;
+    async fn get_ci_relation(&self, id: Uuid) -> Result<Option<CiRelationRecord>, DbError>;
     async fn list_ci_relations(&self) -> Result<Vec<CiRelationRecord>, DbError>;
+    async fn delete_ci_relation(&self, id: Uuid) -> Result<bool, DbError>;
 
     async fn link_ticket_ci(
         &self,
@@ -356,6 +384,7 @@ pub trait CmdbRepo: Send + Sync {
         ci_id: Uuid,
         linked_at: DateTime<Utc>,
     ) -> Result<(), DbError>;
+    async fn unlink_ticket_ci(&self, ticket_id: Uuid, ci_id: Uuid) -> Result<bool, DbError>;
     async fn list_cis_for_ticket(&self, ticket_id: Uuid) -> Result<Vec<CiItemRecord>, DbError>;
     async fn list_ticket_ids_for_ci(&self, ci_id: Uuid) -> Result<Vec<Uuid>, DbError>;
 
@@ -512,7 +541,9 @@ pub trait WorkflowRepo: Send + Sync {
     async fn list_form_definitions(&self) -> Result<Vec<FormDefinitionRecord>, DbError>;
 
     async fn create_freeze_window(&self, fw: &FreezeWindowRecord) -> Result<(), DbError>;
+    async fn get_freeze_window(&self, id: Uuid) -> Result<Option<FreezeWindowRecord>, DbError>;
     async fn list_freeze_windows(&self) -> Result<Vec<FreezeWindowRecord>, DbError>;
+    async fn delete_freeze_window(&self, id: Uuid) -> Result<bool, DbError>;
 
     async fn create_project(&self, proj: &ProjectRecord) -> Result<(), DbError>;
     async fn get_project(&self, id: Uuid) -> Result<Option<ProjectRecord>, DbError>;

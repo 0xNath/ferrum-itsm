@@ -196,6 +196,13 @@ async fn postgres_vault_siem_roundtrip() {
 }
 
 #[tokio::test]
+async fn postgres_entity_rename_roundtrip() {
+    if let Some(db) = pg_db("postgres entity_rename").await {
+        common::entity_rename_scenario(&db).await;
+    }
+}
+
+#[tokio::test]
 async fn postgres_perf_indexes_and_explain_plan() {
     let Some(db) = pg_db("postgres explain").await else {
         return;
@@ -281,4 +288,12 @@ async fn postgres_perf_indexes_and_explain_plan() {
         "expected followup ticket index in EXPLAIN plan:\n{followup_plan_text}"
     );
     tx.rollback().await.expect("rollback explain tx");
+}
+
+#[tokio::test]
+async fn postgres_iam_repo_roundtrip() {
+    let Some(db) = pg_db("postgres_iam_repo_roundtrip").await else {
+        return;
+    };
+    common::iam_repo_scenario(&db).await;
 }

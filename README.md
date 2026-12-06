@@ -61,7 +61,7 @@ Prebuilt binaries (`.deb`, `.rpm`, `.tar.gz`, `SHA256SUMS` for `x86_64` and `aar
 | **Arch Linux** | `PKGBUILD` + `systemd` unit | `cd deploy/packaging/arch && makepkg -si` |
 | **Alpine Linux** | `APKBUILD` + OpenRC service | `deploy/packaging/alpine/APKBUILD` |
 | **Container (OCI)** | Distroless non-root `Containerfile` | `make container` |
-| **From source** | Rust `1.85+` (`cargo build --release --locked`) | `cargo install --path crates/ferrum-server` |
+| **From source** | Rust `1.89+` (`cargo build --release --locked`) | `cargo install --path crates/ferrum-server` |
 
 ## Modules at a Glance
 

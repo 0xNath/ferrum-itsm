@@ -7,7 +7,9 @@ use std::sync::atomic::Ordering;
 
 use askama::Template;
 use axum::Json;
-use axum::extract::{ConnectInfo, Form, FromRequestParts, Path, Query, State};
+use axum::extract::{
+    ConnectInfo, Form, FromRequest, FromRequestParts, Multipart, Path, Query, Request, State,
+};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RETRY_AFTER, SET_COOKIE,
 };
@@ -17,17 +19,17 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use chrono::Utc;
 use ferrum_cmdb::{CiItem, CiListFilter, ImpactedService};
 use ferrum_core::auth::{hash_password, verify_password};
-use ferrum_core::{AuditEntry, AuthorizedContext, Entity, HashChain, ModuleId, Permission};
+use ferrum_core::{AuthorizedContext, Entity, HashChain, ModuleId, Permission};
 use ferrum_db::{AttachmentRecord, AttachmentRepo, AuditRepo, EntityRepo, UserRepo};
 use ferrum_tickets::{
-    CreateTicketInput, Followup, Impact, Priority, QuickView, SlaStatus, Ticket, TicketError,
-    TicketKind, TicketSearchRequest, TicketStatus, Urgency,
+    CreateTicketInput, Impact, Priority, QuickView, SlaStatus, Ticket, TicketError, TicketKind,
+    TicketSearchRequest, TicketStatus, UpdateTicketDetailsInput, Urgency,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::state::{AppState, is_technician, landing_path};
+use crate::state::{AppState, NavCaps, is_technician, landing_path};
 
 const APP_CSS: &str = include_str!("../static/css/app.css");
 const APP_JS: &str = include_str!("../static/js/app.js");
@@ -185,9 +187,13 @@ struct TicketRowView {
     entity_path: String,
     kind: String,
     priority: String,
+    priority_class: &'static str,
     status: String,
+    status_class: &'static str,
+    assignee_name: String,
     ttr_sla: String,
     sla_class: &'static str,
+    updated_at: String,
 }
 
 struct ViewTab {
@@ -200,6 +206,7 @@ struct ViewTab {
 #[derive(Template)]
 #[template(path = "tickets.html")]
 struct TicketsTemplate {
+    nav: NavCaps,
     username: String,
     entities: Vec<Entity>,
     tickets: Vec<TicketRowView>,
@@ -230,6 +237,7 @@ struct PortalCardView {
 #[derive(Template)]
 #[template(path = "portal.html")]
 struct PortalTemplate {
+    nav: NavCaps,
     username: String,
     show_console: bool,
     entities: Vec<Entity>,
@@ -243,24 +251,48 @@ struct PortalCardsTemplate {
     cards: Vec<PortalCardView>,
 }
 
+struct FollowupView {
+    author_name: String,
+    body: String,
+    is_private: bool,
+    created_at: String,
+}
+
+struct UserOptionVm {
+    id: String,
+    label: String,
+}
+
 #[derive(Template)]
 #[template(path = "portal_ticket.html")]
 struct PortalTicketTemplate {
+    nav: NavCaps,
     username: String,
     show_console: bool,
     ticket: Ticket,
+    status_step: u8,
     card: PortalCardView,
-    followups: Vec<Followup>,
+    assignee_name: String,
+    ttr_due_display: String,
+    followups: Vec<FollowupView>,
     attachments: Vec<AttachmentRecord>,
 }
 
 #[derive(Template)]
 #[template(path = "ticket_detail.html")]
 struct TicketDetailTemplate {
+    nav: NavCaps,
     ticket: Ticket,
     tto_sla: String,
     ttr_sla: String,
-    followups: Vec<Followup>,
+    ttr_due_display: String,
+    current_user_id: String,
+    assignee_id: String,
+    assignee_name: String,
+    assignable_users: Vec<UserOptionVm>,
+    can_assign: bool,
+    can_write: bool,
+    followups: Vec<FollowupView>,
     attachments: Vec<AttachmentRecord>,
     can_read_private: bool,
     cmdb_enabled: bool,
@@ -271,13 +303,59 @@ struct TicketDetailTemplate {
     impacted_services: Vec<ImpactedService>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct AuditQuery {
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub entity: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default)]
+    pub page: Option<usize>,
+}
+
+struct AuditRowVm {
+    seq: i64,
+    created_at: String,
+    actor_name: String,
+    entity_path: String,
+    action: String,
+    target_type: String,
+    target_id: String,
+    entry_hash: String,
+    hash_short: String,
+}
+
+struct AuditActorOption {
+    id: String,
+    name: String,
+}
+
 #[derive(Template)]
 #[template(path = "audit.html")]
 struct AuditTemplate {
+    nav: NavCaps,
     chain_valid: bool,
     chain_error: String,
+    chain_total_count: usize,
     entities: Vec<Entity>,
-    entries: Vec<AuditEntry>,
+    actions: Vec<String>,
+    actors: Vec<AuditActorOption>,
+    entries: Vec<AuditRowVm>,
+    filter_q: String,
+    filter_entity: String,
+    filter_action: String,
+    filter_actor: String,
+    page: usize,
+    total_pages: usize,
+    total_filtered: usize,
+    showing_from: usize,
+    showing_to: usize,
+    prev_href: Option<String>,
+    next_href: Option<String>,
 }
 
 fn render_template<T: Template>(tpl: &T) -> Response {
@@ -435,13 +513,47 @@ fn sla_class(status: SlaStatus) -> &'static str {
     }
 }
 
-fn row_views(state: &AppState, tickets: Vec<Ticket>) -> Vec<TicketRowView> {
+fn priority_badge_class(p: Priority) -> &'static str {
+    match p {
+        Priority::Critical => "badge-critical",
+        Priority::High => "badge-high",
+        Priority::Medium => "badge-medium",
+        Priority::Low => "badge-low",
+    }
+}
+
+fn status_badge_class(s: TicketStatus) -> &'static str {
+    match s {
+        TicketStatus::Resolved | TicketStatus::Closed => "badge-resolved",
+        TicketStatus::Pending => "badge-high",
+        TicketStatus::InProgress | TicketStatus::Assigned => "badge-medium",
+        TicketStatus::New => "badge-low",
+    }
+}
+
+async fn user_display_map(state: &AppState) -> std::collections::HashMap<Uuid, String> {
+    state
+        .db
+        .list_users()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|u| (u.id, u.display_name))
+        .collect()
+}
+
+async fn row_views(state: &AppState, tickets: Vec<Ticket>) -> Vec<TicketRowView> {
     let now = Utc::now();
     let policy = state.tickets.sla_policy();
+    let users = user_display_map(state).await;
     tickets
         .into_iter()
         .map(|t| {
             let eval = policy.evaluate(&t, now);
+            let assignee_name = t
+                .assignee_id
+                .and_then(|aid| users.get(&aid).cloned())
+                .unwrap_or_else(|| "Unassigned".to_string());
             TicketRowView {
                 id: t.id,
                 number: t.number,
@@ -449,9 +561,13 @@ fn row_views(state: &AppState, tickets: Vec<Ticket>) -> Vec<TicketRowView> {
                 entity_path: t.entity_path.as_str().to_string(),
                 kind: t.kind.as_str().to_string(),
                 priority: t.priority.as_str().to_string(),
+                priority_class: priority_badge_class(t.priority),
                 status: t.status.as_str().to_string(),
+                status_class: status_badge_class(t.status),
+                assignee_name,
                 ttr_sla: eval.ttr_status.as_str().to_string(),
                 sla_class: sla_class(eval.ttr_status),
+                updated_at: t.updated_at.format("%Y-%m-%d %H:%M").to_string(),
             }
         })
         .collect()
@@ -506,7 +622,7 @@ pub async fn tickets_page(
         .collect();
 
     let tickets = match state.tickets.search(&ctx, req).await {
-        Ok(t) => row_views(&state, t),
+        Ok(t) => row_views(&state, t).await,
         Err(err) => return ticket_err_response(err),
     };
 
@@ -521,6 +637,7 @@ pub async fn tickets_page(
         }
     };
     render_template(&TicketsTemplate {
+        nav: NavCaps::from_ctx(&ctx),
         username: ctx.display_name,
         entities: visible_entities,
         tickets,
@@ -556,7 +673,7 @@ pub async fn tickets_rows(
     };
     match state.tickets.search(&ctx, req).await {
         Ok(t) => render_template(&TicketsRowsTemplate {
-            tickets: row_views(&state, t),
+            tickets: row_views(&state, t).await,
         }),
         Err(err) => ticket_err_response(err),
     }
@@ -601,8 +718,11 @@ async fn render_portal(
         Err(resp) => return resp,
     };
     let entities = writable_entities(state, &ctx).await;
+    let nav = NavCaps::from_ctx(&ctx);
+    let show_console = nav.can_console;
     let mut resp = render_template(&PortalTemplate {
-        show_console: is_technician(&ctx),
+        nav,
+        show_console,
         username: ctx.display_name,
         entities,
         cards,
@@ -639,13 +759,99 @@ pub struct PortalCreateForm {
     pub description: String,
 }
 
+struct PendingPortalAttachment {
+    filename: String,
+    content_type: String,
+    data: Vec<u8>,
+}
+
+async fn parse_portal_create_payload(
+    state: &AppState,
+    req: Request,
+) -> Result<(PortalCreateForm, Option<PendingPortalAttachment>), Response> {
+    let is_multipart = req
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("multipart/form-data"));
+
+    if !is_multipart {
+        let Form(form) = Form::<PortalCreateForm>::from_request(req, state)
+            .await
+            .map_err(|_| bad_request("invalid form payload"))?;
+        return Ok((form, None));
+    }
+
+    let mut multipart = Multipart::from_request(req, state)
+        .await
+        .map_err(|e| bad_request(&format!("invalid multipart payload: {e}")))?;
+
+    let mut entity_id_str = String::new();
+    let mut kind = String::from("Request");
+    let mut urgency = String::from("Medium");
+    let mut title = String::new();
+    let mut description = String::new();
+    let mut attachment: Option<PendingPortalAttachment> = None;
+
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "entity_id" => entity_id_str = field.text().await.unwrap_or_default(),
+            "kind" => kind = field.text().await.unwrap_or_else(|_| "Request".into()),
+            "urgency" => urgency = field.text().await.unwrap_or_else(|_| "Medium".into()),
+            "title" => title = field.text().await.unwrap_or_default(),
+            "description" => description = field.text().await.unwrap_or_default(),
+            "file" => {
+                let filename = field
+                    .file_name()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "attachment.bin".into());
+                let content_type = field
+                    .content_type()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "application/octet-stream".into());
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|e| bad_request(&format!("attachment read error: {e}")))?;
+                if !bytes.is_empty() {
+                    attachment = Some(PendingPortalAttachment {
+                        filename,
+                        content_type,
+                        data: bytes.to_vec(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let entity_id = Uuid::parse_str(entity_id_str.trim())
+        .map_err(|_| bad_request("valid location entity_id is required"))?;
+
+    Ok((
+        PortalCreateForm {
+            entity_id,
+            kind,
+            urgency,
+            title,
+            description,
+        },
+        attachment,
+    ))
+}
+
 pub async fn portal_create(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Form(form): Form<PortalCreateForm>,
+    req: Request,
 ) -> Response {
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
+    };
+    let (form, attachment) = match parse_portal_create_payload(&state, req).await {
+        Ok(parsed) => parsed,
+        Err(resp) => return resp,
     };
     // Requesters only choose a kind and how urgent it is; impact is triaged later.
     let kind = match TicketKind::parse(&form.kind) {
@@ -668,6 +874,15 @@ pub async fn portal_create(
         Ok((d, _)) => d,
         Err(msg) => return render_portal(&state, ctx, msg, StatusCode::UNPROCESSABLE_ENTITY).await,
     };
+    // Pre-scan text attachment before creating the ticket so block policies prevent orphan tickets.
+    if let Some(att) = &attachment
+        && ferrum_blobs::is_scannable_text(&att.filename, &att.content_type)
+        && let Ok(text) = std::str::from_utf8(&att.data)
+        && let Err(msg) = state.scan_text(&entity_path, text)
+    {
+        return render_portal(&state, ctx, msg, StatusCode::UNPROCESSABLE_ENTITY).await;
+    }
+
     let input = CreateTicketInput {
         entity_id: form.entity_id,
         kind,
@@ -678,6 +893,20 @@ pub async fn portal_create(
     };
     match state.tickets.create_ticket(&ctx, input).await {
         Ok(t) => {
+            if let Some(att) = attachment
+                && let Err((status, msg)) = crate::attachments::store_ticket_attachment(
+                    &state,
+                    &ctx,
+                    &t,
+                    &att.filename,
+                    att.content_type,
+                    att.data,
+                    false,
+                )
+                .await
+            {
+                return (status, msg).into_response();
+            }
             state.notify_ticket_created(&t).await;
             Redirect::to(&format!("/portal/tickets/{}", t.id)).into_response()
         }
@@ -727,10 +956,29 @@ pub async fn portal_ticket_page(
         Ok(t) => t,
         Err(resp) => return resp,
     };
-    let followups = match state.tickets.list_followups(&ctx, id).await {
-        Ok(f) => f.into_iter().filter(|f| !f.is_private).collect(),
+    let followups: Vec<FollowupView> = match state.tickets.list_followups(&ctx, id).await {
+        Ok(f) => f
+            .into_iter()
+            .filter(|f| !f.is_private)
+            .map(|f| FollowupView {
+                author_name: f.author_name,
+                body: f.body,
+                is_private: f.is_private,
+                created_at: f.created_at.format("%Y-%m-%d %H:%M UTC").to_string(),
+            })
+            .collect(),
         Err(err) => return ticket_err_response(err),
     };
+    let users = user_display_map(&state).await;
+    let assignee_name = ticket
+        .assignee_id
+        .and_then(|aid| users.get(&aid).cloned())
+        .unwrap_or_else(|| "Waiting for IT triage".to_string());
+    let eval = state.tickets.sla_policy().evaluate(&ticket, Utc::now());
+    let ttr_due_display = eval
+        .effective_ttr_due_at
+        .format("%Y-%m-%d %H:%M UTC")
+        .to_string();
     let attachments: Vec<AttachmentRecord> = state
         .db
         .list_attachments_for_ticket(id)
@@ -739,10 +987,20 @@ pub async fn portal_ticket_page(
         .into_iter()
         .filter(|a| !a.is_private)
         .collect();
+    let status_step = match ticket.status {
+        TicketStatus::New => 1,
+        TicketStatus::Assigned => 2,
+        TicketStatus::InProgress | TicketStatus::Pending => 3,
+        TicketStatus::Resolved | TicketStatus::Closed => 4,
+    };
     render_template(&PortalTicketTemplate {
+        nav: NavCaps::from_ctx(&ctx),
         show_console: is_technician(&ctx),
         username: ctx.display_name.clone(),
         card: portal_card(&state, &ticket),
+        status_step,
+        assignee_name,
+        ttr_due_display,
         ticket,
         followups,
         attachments,
@@ -849,12 +1107,48 @@ pub async fn ticket_detail_page(
         Ok(t) => t,
         Err(err) => return ticket_err_response(err),
     };
-    let followups = match state.tickets.list_followups(&ctx, id).await {
-        Ok(f) => f,
+    let followups: Vec<FollowupView> = match state.tickets.list_followups(&ctx, id).await {
+        Ok(f) => f
+            .into_iter()
+            .map(|f| FollowupView {
+                author_name: f.author_name,
+                body: f.body,
+                is_private: f.is_private,
+                created_at: f.created_at.format("%Y-%m-%d %H:%M UTC").to_string(),
+            })
+            .collect(),
         Err(err) => return ticket_err_response(err),
     };
+    let all_users = state.db.list_users().await.unwrap_or_default();
+    let assignable_users: Vec<UserOptionVm> = all_users
+        .iter()
+        .filter(|u| u.active)
+        .map(|u| UserOptionVm {
+            id: u.id.to_string(),
+            label: format!("{} ({})", u.display_name, u.username),
+        })
+        .collect();
+    let assignee_id = ticket
+        .assignee_id
+        .map(|id| id.to_string())
+        .unwrap_or_default();
+    let assignee_name = ticket
+        .assignee_id
+        .and_then(|aid| {
+            all_users
+                .iter()
+                .find(|u| u.id == aid)
+                .map(|u| u.display_name.clone())
+        })
+        .unwrap_or_else(|| "Unassigned".to_string());
     let eval = state.tickets.sla_policy().evaluate(&ticket, Utc::now());
+    let ttr_due_display = eval
+        .effective_ttr_due_at
+        .format("%Y-%m-%d %H:%M UTC")
+        .to_string();
     let can_read_private = ctx.can(Permission::TicketReadPrivate, &ticket.entity_path);
+    let can_assign = ctx.can(Permission::TicketAssign, &ticket.entity_path);
+    let can_write = ctx.can(Permission::TicketWrite, &ticket.entity_path);
     let attachments: Vec<AttachmentRecord> = state
         .db
         .list_attachments_for_ticket(id)
@@ -899,9 +1193,17 @@ pub async fn ticket_detail_page(
     };
     let ai_enabled = state.modules.is_enabled(ModuleId::SovereignAi);
     render_template(&TicketDetailTemplate {
+        nav: NavCaps::from_ctx(&ctx),
         ticket,
         tto_sla: eval.tto_status.as_str().to_string(),
         ttr_sla: eval.ttr_status.as_str().to_string(),
+        ttr_due_display,
+        current_user_id: ctx.user_id.to_string(),
+        assignee_id,
+        assignee_name,
+        assignable_users,
+        can_assign,
+        can_write,
         followups,
         attachments,
         can_read_private,
@@ -912,6 +1214,103 @@ pub async fn ticket_detail_page(
         impact_score,
         impacted_services,
     })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AssignTicketForm {
+    #[serde(default)]
+    pub assignee_id: String,
+}
+
+pub async fn ticket_assign_form(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(form): Form<AssignTicketForm>,
+) -> Response {
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if !is_technician(&ctx) {
+        return (StatusCode::FORBIDDEN, "technician role required").into_response();
+    }
+    let trimmed = form.assignee_id.trim();
+    let target = if trimmed.is_empty() {
+        None
+    } else if trimmed == "me" {
+        Some(ctx.user_id)
+    } else {
+        let Ok(uid) = Uuid::parse_str(trimmed) else {
+            return (StatusCode::BAD_REQUEST, "invalid assignee_id").into_response();
+        };
+        Some(uid)
+    };
+    match state.tickets.assign_ticket(&ctx, id, target).await {
+        Ok(_) => Redirect::to(&format!("/tickets/{id}")).into_response(),
+        Err(err) => ticket_err_response(err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateTicketDetailsForm {
+    pub title: String,
+    pub description: String,
+    pub kind: String,
+    pub impact: String,
+    pub urgency: String,
+}
+
+pub async fn ticket_details_form(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Form(form): Form<UpdateTicketDetailsForm>,
+) -> Response {
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if !is_technician(&ctx) {
+        return (StatusCode::FORBIDDEN, "technician role required").into_response();
+    }
+    let ticket = match state.tickets.get_ticket(&ctx, id).await {
+        Ok(t) => t,
+        Err(err) => return ticket_err_response(err),
+    };
+    let Some(kind) = TicketKind::parse(&form.kind) else {
+        return (StatusCode::BAD_REQUEST, "invalid kind").into_response();
+    };
+    let Some(impact) = Impact::parse(&form.impact) else {
+        return (StatusCode::BAD_REQUEST, "invalid impact").into_response();
+    };
+    let Some(urgency) = Urgency::parse(&form.urgency) else {
+        return (StatusCode::BAD_REQUEST, "invalid urgency").into_response();
+    };
+    let title = match state.scan_text(ticket.entity_path.as_str(), &form.title) {
+        Ok((t, _)) => t,
+        Err(msg) => return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response(),
+    };
+    let description = match state.scan_text(ticket.entity_path.as_str(), &form.description) {
+        Ok((d, _)) => d,
+        Err(msg) => return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response(),
+    };
+    match state
+        .tickets
+        .update_details(
+            &ctx,
+            id,
+            UpdateTicketDetailsInput {
+                title: Some(title),
+                description: Some(description),
+                kind: Some(kind),
+                impact: Some(impact),
+                urgency: Some(urgency),
+            },
+        )
+        .await
+    {
+        Ok(_) => Redirect::to(&format!("/tickets/{id}")).into_response(),
+        Err(err) => ticket_err_response(err),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -978,13 +1377,48 @@ pub async fn ticket_followup_form(
     }
 }
 
-pub async fn audit_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
+fn encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(*b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn build_audit_page_href(q: &str, entity: &str, action: &str, actor: &str, page: usize) -> String {
+    let mut params = Vec::new();
+    if !q.is_empty() {
+        params.push(format!("q={}", encode_query_component(q)));
+    }
+    if !entity.is_empty() {
+        params.push(format!("entity={}", encode_query_component(entity)));
+    }
+    if !action.is_empty() {
+        params.push(format!("action={}", encode_query_component(action)));
+    }
+    if !actor.is_empty() {
+        params.push(format!("actor={}", encode_query_component(actor)));
+    }
+    params.push(format!("page={page}"));
+    format!("/admin/audit?{}", params.join("&"))
+}
+
+pub async fn audit_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<AuditQuery>,
+) -> Response {
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
     if !ctx.can_anywhere(Permission::AuditRead) {
         return (StatusCode::FORBIDDEN, "audit:read permission required").into_response();
     }
+
     let entities: Vec<Entity> = state
         .db
         .list_entities()
@@ -993,23 +1427,165 @@ pub async fn audit_page(State(state): State<AppState>, headers: HeaderMap) -> Re
         .into_iter()
         .filter(|e| ctx.can(Permission::AuditRead, &e.path))
         .collect();
+    let user_names = user_display_map(&state).await;
+
     let all_entries = state.db.list_audit_entries().await.unwrap_or_default();
+    let chain_total_count = all_entries.len();
     let (chain_valid, chain_error) = match HashChain::verify(&all_entries) {
         Ok(()) => (true, String::new()),
         Err(e) => (false, e.to_string()),
     };
-    let entries: Vec<AuditEntry> = all_entries
+
+    // Strict ACL filter first: never compute filter facets or rows from out-of-scope entries.
+    let authorized: Vec<_> = all_entries
         .into_iter()
         .filter(|entry| {
             ferrum_core::EntityPath::parse(&entry.entity_path)
                 .is_ok_and(|p| ctx.can(Permission::AuditRead, &p))
         })
         .collect();
+
+    let mut actions_set = std::collections::BTreeSet::new();
+    let mut actor_ids_set = std::collections::BTreeSet::new();
+    for entry in &authorized {
+        actions_set.insert(entry.action.clone());
+        if let Some(aid) = entry.actor_id {
+            actor_ids_set.insert(aid);
+        }
+    }
+    let actions: Vec<String> = actions_set.into_iter().collect();
+    let mut actors: Vec<AuditActorOption> = actor_ids_set
+        .into_iter()
+        .map(|id| AuditActorOption {
+            id: id.to_string(),
+            name: user_names
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| "User".into()),
+        })
+        .collect();
+    actors.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let filter_q = query.q.unwrap_or_default().trim().to_string();
+    let filter_entity = query.entity.unwrap_or_default().trim().to_string();
+    let filter_action = query.action.unwrap_or_default().trim().to_string();
+    let filter_actor = query.actor.unwrap_or_default().trim().to_string();
+    let q_lower = filter_q.to_lowercase();
+
+    let mut filtered: Vec<AuditRowVm> = authorized
+        .into_iter()
+        .rev()
+        .filter(|entry| {
+            if !filter_entity.is_empty() && entry.entity_path != filter_entity {
+                return false;
+            }
+            if !filter_action.is_empty() && entry.action != filter_action {
+                return false;
+            }
+            if !filter_actor.is_empty() {
+                let matches_actor = if filter_actor == "system" {
+                    entry.actor_id.is_none()
+                } else {
+                    entry
+                        .actor_id
+                        .is_some_and(|id| id.to_string() == filter_actor)
+                };
+                if !matches_actor {
+                    return false;
+                }
+            }
+            if !q_lower.is_empty() {
+                let actor_name = entry
+                    .actor_id
+                    .and_then(|id| user_names.get(&id))
+                    .map(String::as_str)
+                    .unwrap_or("system");
+                let hits = entry.action.to_lowercase().contains(&q_lower)
+                    || entry.entity_path.to_lowercase().contains(&q_lower)
+                    || entry.target_type.to_lowercase().contains(&q_lower)
+                    || entry.target_id.to_lowercase().contains(&q_lower)
+                    || entry.entry_hash.to_lowercase().contains(&q_lower)
+                    || actor_name.to_lowercase().contains(&q_lower)
+                    || entry.seq.to_string().contains(&q_lower);
+                if !hits {
+                    return false;
+                }
+            }
+            true
+        })
+        .map(|entry| {
+            let actor_name = entry
+                .actor_id
+                .and_then(|id| user_names.get(&id).cloned())
+                .unwrap_or_else(|| "System".into());
+            let hash_short: String = entry.entry_hash.chars().take(16).collect();
+            AuditRowVm {
+                seq: entry.seq,
+                created_at: entry.created_at.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+                actor_name,
+                entity_path: entry.entity_path,
+                action: entry.action,
+                target_type: entry.target_type,
+                target_id: entry.target_id,
+                entry_hash: entry.entry_hash,
+                hash_short,
+            }
+        })
+        .collect();
+
+    const PAGE_SIZE: usize = 50;
+    let total_filtered = filtered.len();
+    let total_pages = total_filtered.div_ceil(PAGE_SIZE).max(1);
+    let page = query.page.unwrap_or(1).clamp(1, total_pages);
+    let start = (page - 1) * PAGE_SIZE;
+    let end = (start + PAGE_SIZE).min(total_filtered);
+    let page_entries = if start < end {
+        filtered.drain(start..end).collect()
+    } else {
+        Vec::new()
+    };
+
+    let showing_from = if total_filtered == 0 { 0 } else { start + 1 };
+    let showing_to = end;
+    let prev_href = (page > 1).then(|| {
+        build_audit_page_href(
+            &filter_q,
+            &filter_entity,
+            &filter_action,
+            &filter_actor,
+            page - 1,
+        )
+    });
+    let next_href = (page < total_pages).then(|| {
+        build_audit_page_href(
+            &filter_q,
+            &filter_entity,
+            &filter_action,
+            &filter_actor,
+            page + 1,
+        )
+    });
+
     render_template(&AuditTemplate {
+        nav: NavCaps::from_ctx(&ctx),
         chain_valid,
         chain_error,
+        chain_total_count,
         entities,
-        entries,
+        actions,
+        actors,
+        entries: page_entries,
+        filter_q,
+        filter_entity,
+        filter_action,
+        filter_actor,
+        page,
+        total_pages,
+        total_filtered,
+        showing_from,
+        showing_to,
+        prev_href,
+        next_href,
     })
 }
 
@@ -1159,6 +1735,13 @@ pub async fn api_get_ticket(
 pub struct ApiPatchTicketReq {
     pub status: Option<TicketStatus>,
     pub assignee_id: Option<Uuid>,
+    #[serde(default)]
+    pub unassign: Option<bool>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub kind: Option<TicketKind>,
+    pub impact: Option<Impact>,
+    pub urgency: Option<Urgency>,
 }
 
 pub async fn api_patch_ticket(
@@ -1174,7 +1757,51 @@ pub async fn api_patch_ticket(
         Ok(t) => t,
         Err(err) => return ticket_err_response(err),
     };
-    if let Some(assignee_id) = req.assignee_id {
+    if req.title.is_some()
+        || req.description.is_some()
+        || req.kind.is_some()
+        || req.impact.is_some()
+        || req.urgency.is_some()
+    {
+        let title = match req.title {
+            Some(raw) => match state.scan_text(updated.entity_path.as_str(), &raw) {
+                Ok((t, _)) => Some(t),
+                Err(msg) => return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response(),
+            },
+            None => None,
+        };
+        let description = match req.description {
+            Some(raw) => match state.scan_text(updated.entity_path.as_str(), &raw) {
+                Ok((d, _)) => Some(d),
+                Err(msg) => return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response(),
+            },
+            None => None,
+        };
+        match state
+            .tickets
+            .update_details(
+                &ctx,
+                id,
+                UpdateTicketDetailsInput {
+                    title,
+                    description,
+                    kind: req.kind,
+                    impact: req.impact,
+                    urgency: req.urgency,
+                },
+            )
+            .await
+        {
+            Ok(t) => updated = t,
+            Err(err) => return ticket_err_response(err),
+        }
+    }
+    if req.unassign == Some(true) {
+        match state.tickets.assign_ticket(&ctx, id, None).await {
+            Ok(t) => updated = t,
+            Err(err) => return ticket_err_response(err),
+        }
+    } else if let Some(assignee_id) = req.assignee_id {
         match state
             .tickets
             .assign_ticket(&ctx, id, Some(assignee_id))
@@ -1259,7 +1886,9 @@ pub async fn api_list_entities(State(state): State<AppState>, headers: HeaderMap
     let all = state.db.list_entities().await.unwrap_or_default();
     let visible: Vec<Entity> = all
         .into_iter()
-        .filter(|e| ctx.can(Permission::TicketRead, &e.path))
+        .filter(|e| {
+            ctx.can(Permission::TicketRead, &e.path) || ctx.can(Permission::EntityAdmin, &e.path)
+        })
         .collect();
     (StatusCode::OK, Json(visible)).into_response()
 }

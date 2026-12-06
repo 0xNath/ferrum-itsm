@@ -104,14 +104,54 @@
     if (best) {
       best.classList.add("nav-active");
       best.setAttribute("aria-current", "page");
+      const parentGroup = best.closest("details.nav-group");
+      if (parentGroup) {
+        parentGroup.classList.add("nav-group-active");
+      }
     }
+
+    const groups = Array.from(nav.querySelectorAll("details.nav-group"));
+    groups.forEach(function (group) {
+      group.addEventListener("toggle", function () {
+        if (!group.open) {
+          return;
+        }
+        groups.forEach(function (other) {
+          if (other !== group) {
+            other.removeAttribute("open");
+          }
+        });
+      });
+    });
+
+    document.addEventListener("click", function (ev) {
+      if (!nav.contains(ev.target)) {
+        groups.forEach(function (g) {
+          g.removeAttribute("open");
+        });
+      }
+    });
+
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") {
+        groups.forEach(function (g) {
+          g.removeAttribute("open");
+        });
+      }
+    });
   }
 
-  // ---- Keyboard shortcuts: '/' search, '?' help dialog, 'g <key>' chord nav ----
+  // ---- Keyboard shortcuts: '/' / Ctrl+K search, '?' help dialog, 'g <key>' chord nav ----
   function initShortcuts() {
     const dialog = document.getElementById("shortcuts-dialog");
     const triggerBtn = document.getElementById("shortcuts-trigger");
     const closeBtn = document.getElementById("shortcuts-close");
+    const searchDialog = document.getElementById("quick-search-dialog");
+    const searchCloseBtn = document.getElementById("quick-search-close");
+    const searchForm = document.getElementById("quick-search-form");
+    const searchInput = document.getElementById("quick-search-input");
+    const searchTicketsBtn = document.getElementById("quick-search-tickets-btn");
+    const searchKbBtn = document.getElementById("quick-search-kb-btn");
     const nav = document.getElementById("navbar-menu");
     const chordRoutes = {
       t: "/tickets",
@@ -122,10 +162,23 @@
       f: "/forms",
       v: "/vault",
       s: "/admin/siem",
+      e: "/admin/entities",
+      u: "/admin/users",
+      r: "/admin/roles",
       a: "/admin/audit"
     };
     let chordArmed = false;
     let chordTimer = null;
+    let suppressLeadingSlashUntil = 0;
+
+    if (searchInput) {
+      searchInput.addEventListener("input", function () {
+        if (Date.now() < suppressLeadingSlashUntil && searchInput.value === "/") {
+          searchInput.value = "";
+          suppressLeadingSlashUntil = 0;
+        }
+      });
+    }
 
     function clearChord() {
       chordArmed = false;
@@ -133,30 +186,112 @@
       chordTimer = null;
     }
 
+    function isElOpen(el) {
+      return Boolean(el && el.hasAttribute("open"));
+    }
+
     function isDialogOpen() {
-      return Boolean(dialog && dialog.hasAttribute("open"));
+      return isElOpen(dialog) || isElOpen(searchDialog);
+    }
+
+    function showDialogEl(el) {
+      if (!el || isElOpen(el)) {
+        return;
+      }
+      if (typeof el.showModal === "function") {
+        el.showModal();
+      } else {
+        el.setAttribute("open", "");
+      }
+    }
+
+    function closeDialogEl(el) {
+      if (!el || !isElOpen(el)) {
+        return;
+      }
+      if (typeof el.close === "function") {
+        el.close();
+      } else {
+        el.removeAttribute("open");
+      }
+    }
+
+    function syncShortcutRows() {
+      if (!dialog) {
+        return;
+      }
+      const rows = Array.from(dialog.querySelectorAll("[data-shortcut-route]"));
+      rows.forEach(function (row) {
+        const route = row.getAttribute("data-shortcut-route");
+        const allowed = Boolean(route && nav && nav.querySelector('a[href="' + route + '"]'));
+        row.classList.toggle("hidden", !allowed);
+      });
     }
 
     function openDialog() {
-      if (!dialog || isDialogOpen()) {
-        return;
-      }
-      if (typeof dialog.showModal === "function") {
-        dialog.showModal();
-      } else {
-        dialog.setAttribute("open", "");
-      }
+      syncShortcutRows();
+      showDialogEl(dialog);
     }
 
     function closeDialog() {
-      if (!dialog || !isDialogOpen()) {
+      closeDialogEl(dialog);
+    }
+
+    function focusSearchInput(el, clearInput) {
+      if (!el) {
         return;
       }
-      if (typeof dialog.close === "function") {
-        dialog.close();
-      } else {
-        dialog.removeAttribute("open");
+      if (clearInput) {
+        el.value = "";
       }
+      window.setTimeout(function () {
+        if (clearInput && el.value === "/") {
+          el.value = "";
+        }
+        if (typeof el.scrollIntoView === "function") {
+          el.scrollIntoView({ block: "center" });
+        }
+        el.focus();
+        if (typeof el.select === "function") {
+          el.select();
+        }
+      }, 0);
+    }
+
+    function openQuickSearch(clearInput) {
+      const hasTickets = Boolean(nav && nav.querySelector('a[href="/tickets"]'));
+      const hasKb = Boolean(nav && nav.querySelector('a[href="/kb"]'));
+      if (!hasTickets && !hasKb) {
+        return;
+      }
+      if (searchTicketsBtn) {
+        searchTicketsBtn.classList.toggle("hidden", !hasTickets);
+      }
+      if (searchKbBtn) {
+        searchKbBtn.classList.toggle("hidden", !hasKb);
+      }
+      if (searchForm) {
+        searchForm.setAttribute("action", hasTickets ? "/tickets" : "/kb");
+      }
+      if (clearInput && searchInput) {
+        suppressLeadingSlashUntil = Date.now() + 250;
+        searchInput.value = "";
+      }
+      window.setTimeout(function () {
+        showDialogEl(searchDialog);
+        focusSearchInput(searchInput, clearInput);
+      }, 0);
+    }
+
+    function triggerSearch(clearInput) {
+      clearChord();
+      closeDialogEl(dialog);
+      const inlineSearch = document.querySelector('#main-content input[type="search"]');
+      if (inlineSearch) {
+        focusSearchInput(inlineSearch, false);
+        return;
+      }
+      openQuickSearch(Boolean(clearInput));
     }
 
     if (triggerBtn) {
@@ -172,6 +307,18 @@
         }
       });
     }
+    if (searchCloseBtn) {
+      searchCloseBtn.addEventListener("click", function () {
+        closeDialogEl(searchDialog);
+      });
+    }
+    if (searchDialog) {
+      searchDialog.addEventListener("click", function (ev) {
+        if (ev.target === searchDialog) {
+          closeDialogEl(searchDialog);
+        }
+      });
+    }
 
     document.addEventListener("keydown", function (ev) {
       const target = ev.target;
@@ -184,13 +331,23 @@
 
       if (ev.key === "Escape") {
         clearChord();
-        if (isDialogOpen()) {
+        if (isElOpen(searchDialog)) {
+          closeDialogEl(searchDialog);
+          return;
+        }
+        if (isElOpen(dialog)) {
           closeDialog();
           return;
         }
         if (target && target.matches && target.matches('input[type="search"]')) {
           target.blur();
         }
+        return;
+      }
+
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "k") {
+        ev.preventDefault();
+        triggerSearch(false);
         return;
       }
 
@@ -201,8 +358,9 @@
 
       if (ev.key === "?") {
         clearChord();
+        closeDialogEl(searchDialog);
         ev.preventDefault();
-        if (isDialogOpen()) {
+        if (isElOpen(dialog)) {
           closeDialog();
         } else {
           openDialog();
@@ -234,13 +392,10 @@
         return;
       }
 
-      if (ev.key === "/") {
-        const search = document.querySelector('input[type="search"]');
-        if (search) {
-          ev.preventDefault();
-          search.focus();
-          search.select();
-        }
+      if (ev.key === "/" || ev.code === "NumpadDivide") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        triggerSearch(true);
       }
     });
   }
@@ -305,6 +460,25 @@
   }
 
   // ---- Copy-to-clipboard buttons on .code-preview blocks ----
+  function bindClipboardButton(btn, readText) {
+    let resetTimer = null;
+    btn.addEventListener("click", async function () {
+      window.clearTimeout(resetTimer);
+      try {
+        if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+          throw new Error("clipboard unavailable");
+        }
+        await navigator.clipboard.writeText(readText() || "");
+        btn.textContent = "Copied";
+      } catch (_err) {
+        btn.textContent = "Copy failed";
+      }
+      resetTimer = window.setTimeout(function () {
+        btn.textContent = "Copy";
+      }, 1500);
+    });
+  }
+
   function initCodeCopy() {
     const blocks = Array.from(document.querySelectorAll("pre.code-preview"));
     blocks.forEach(function (pre) {
@@ -321,25 +495,17 @@
       btn.className = "btn btn-secondary btn-sm btn-copy";
       btn.setAttribute("aria-label", "Copy to clipboard");
       btn.textContent = "Copy";
-
-      let resetTimer = null;
-      btn.addEventListener("click", async function () {
-        window.clearTimeout(resetTimer);
-        try {
-          if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
-            throw new Error("clipboard unavailable");
-          }
-          await navigator.clipboard.writeText(pre.textContent || "");
-          btn.textContent = "Copied";
-        } catch (_err) {
-          btn.textContent = "Copy failed";
-        }
-        resetTimer = window.setTimeout(function () {
-          btn.textContent = "Copy";
-        }, 1500);
+      bindClipboardButton(btn, function () {
+        return pre.textContent;
       });
-
       wrap.appendChild(btn);
+    });
+
+    const dataButtons = Array.from(document.querySelectorAll("button[data-copy-text]"));
+    dataButtons.forEach(function (btn) {
+      bindClipboardButton(btn, function () {
+        return btn.getAttribute("data-copy-text");
+      });
     });
   }
 
@@ -720,7 +886,22 @@
     const outputEl = document.getElementById("ai-copilot-output");
     const badgesEl = document.getElementById("ai-copilot-badges");
     const citationsEl = document.getElementById("ai-copilot-citations");
+    const insertRow = document.getElementById("ai-copilot-insert-row");
+    const insertBtn = document.getElementById("ai-copilot-insert-btn");
+    const followupBody = document.getElementById("body");
     const buttons = Array.from(panel.querySelectorAll("[data-ai-action]"));
+
+    function setActiveAction(clickedBtn) {
+      if (!clickedBtn) {
+        return;
+      }
+      buttons.forEach(function (b) {
+        const active = b === clickedBtn;
+        b.classList.toggle("btn-primary", active);
+        b.classList.toggle("btn-secondary", !active);
+        b.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+    }
 
     function addBadge(parent, text, cls) {
       const span = document.createElement("span");
@@ -736,6 +917,7 @@
         return;
       }
       inFlight = true;
+      setActiveAction(clickedBtn);
       buttons.forEach(function (b) {
         b.disabled = true;
       });
@@ -744,6 +926,9 @@
       }
       if (outputEl) {
         outputEl.textContent = "Running Sovereign AI (" + action + ")...";
+      }
+      if (insertRow) {
+        insertRow.classList.add("hidden");
       }
       if (badgesEl) {
         badgesEl.replaceChildren();
@@ -773,6 +958,9 @@
         }
         if (outputEl) {
           outputEl.textContent = data.output || "";
+        }
+        if (insertRow && data.output) {
+          insertRow.classList.remove("hidden");
         }
         if (badgesEl) {
           addBadge(
@@ -813,6 +1001,18 @@
       }
     }
 
+    if (insertBtn && outputEl && followupBody) {
+      insertBtn.addEventListener("click", function () {
+        const text = (outputEl.textContent || "").trim();
+        if (!text) {
+          return;
+        }
+        followupBody.value = followupBody.value ? followupBody.value + "\n\n" + text : text;
+        followupBody.scrollIntoView({ block: "center" });
+        followupBody.focus();
+      });
+    }
+
     buttons.forEach(function (btn) {
       btn.addEventListener("click", function () {
         const action = btn.getAttribute("data-ai-action");
@@ -820,6 +1020,65 @@
           invoke(action, btn);
         }
       });
+    });
+  }
+
+  // ---- Wave 1: Create Ticket Modal on /tickets & Secret Payload Mask on /vault ----
+  function initCreateTicketModal() {
+    const dialog = document.getElementById("create-ticket-dialog");
+    const openBtn = document.getElementById("open-create-ticket-btn");
+    const closeBtn = document.getElementById("create-ticket-close");
+    if (!dialog || !openBtn) {
+      return;
+    }
+    function openModal() {
+      if (dialog.hasAttribute("open")) {
+        return;
+      }
+      if (typeof dialog.showModal === "function") {
+        dialog.showModal();
+      } else {
+        dialog.setAttribute("open", "");
+      }
+      const titleInput = dialog.querySelector("#title");
+      if (titleInput) {
+        window.setTimeout(function () {
+          titleInput.focus();
+        }, 0);
+      }
+    }
+    function closeModal() {
+      if (!dialog.hasAttribute("open")) {
+        return;
+      }
+      if (typeof dialog.close === "function") {
+        dialog.close();
+      } else {
+        dialog.removeAttribute("open");
+      }
+    }
+    openBtn.addEventListener("click", openModal);
+    if (closeBtn) {
+      closeBtn.addEventListener("click", closeModal);
+    }
+    dialog.addEventListener("click", function (ev) {
+      if (ev.target === dialog) {
+        closeModal();
+      }
+    });
+  }
+
+  function initVaultMaskToggle() {
+    const input = document.getElementById("vault-plaintext");
+    const toggle = document.getElementById("vault-plaintext-toggle");
+    if (!input || !toggle) {
+      return;
+    }
+    toggle.addEventListener("click", function () {
+      const hidden = input.getAttribute("type") === "password";
+      input.setAttribute("type", hidden ? "text" : "password");
+      toggle.textContent = hidden ? "Hide" : "Show";
+      toggle.setAttribute("aria-pressed", hidden ? "true" : "false");
     });
   }
 
@@ -864,7 +1123,7 @@
           link.textContent = art.title;
           const snip = document.createElement("div");
           snip.className = "muted";
-          snip.textContent = art.snippet || "";
+          snip.textContent = cleanMarkdownSnippet(art.snippet || "");
           li.appendChild(link);
           li.appendChild(snip);
           list.appendChild(li);
@@ -881,9 +1140,333 @@
     });
   }
 
+  // ---- Pure-DOM Markdown renderer & KB article reader dialog ----
+  function cleanMarkdownSnippet(raw) {
+    return String(raw || "")
+      .replace(/^#{1,6}\s+([^\n]+)$/gm, function (_m, heading) {
+        const cleanHeading = heading.trim();
+        if (/[:.!?…]$/.test(cleanHeading)) {
+          return cleanHeading;
+        }
+        return cleanHeading + ":";
+      })
+      .replace(/::+/g, ":")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function appendInlineMarkdown(parent, text) {
+    const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+    let cursor = 0;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      if (match.index > cursor) {
+        parent.appendChild(document.createTextNode(text.slice(cursor, match.index)));
+      }
+      const token = match[0];
+      if (token.startsWith("`") && token.endsWith("`")) {
+        const code = document.createElement("code");
+        code.textContent = token.slice(1, -1);
+        parent.appendChild(code);
+      } else if (token.startsWith("**") && token.endsWith("**")) {
+        const strong = document.createElement("strong");
+        strong.textContent = token.slice(2, -2);
+        parent.appendChild(strong);
+      } else if (token.startsWith("*") && token.endsWith("*")) {
+        const em = document.createElement("em");
+        em.textContent = token.slice(1, -1);
+        parent.appendChild(em);
+      }
+      cursor = pattern.lastIndex;
+    }
+    if (cursor < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(cursor)));
+    }
+  }
+
+  function renderMarkdownInto(container, markdownText) {
+    const frag = document.createDocumentFragment();
+    const lines = String(markdownText || "").replace(/\r\n/g, "\n").split("\n");
+    let listEl = null;
+    let listTag = null;
+    let inFence = false;
+    let fenceLines = [];
+
+    function flushList() {
+      if (listEl) {
+        frag.appendChild(listEl);
+        listEl = null;
+        listTag = null;
+      }
+    }
+
+    lines.forEach(function (line) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("```")) {
+        flushList();
+        if (!inFence) {
+          inFence = true;
+          fenceLines = [];
+        } else {
+          inFence = false;
+          const pre = document.createElement("pre");
+          pre.className = "md-code-block";
+          const code = document.createElement("code");
+          code.textContent = fenceLines.join("\n");
+          pre.appendChild(code);
+          frag.appendChild(pre);
+          fenceLines = [];
+        }
+        return;
+      }
+      if (inFence) {
+        fenceLines.push(line);
+        return;
+      }
+      if (!trimmed) {
+        flushList();
+        return;
+      }
+      const headingMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+      if (headingMatch) {
+        flushList();
+        const level = Math.min(4, headingMatch[1].length + 1);
+        const h = document.createElement("h" + level);
+        appendInlineMarkdown(h, headingMatch[2]);
+        frag.appendChild(h);
+        return;
+      }
+      if (/^[-*]\s+/.test(trimmed)) {
+        if (listTag !== "ul") {
+          flushList();
+          listTag = "ul";
+          listEl = document.createElement("ul");
+        }
+        const li = document.createElement("li");
+        appendInlineMarkdown(li, trimmed.replace(/^[-*]\s+/, ""));
+        listEl.appendChild(li);
+        return;
+      }
+      if (/^\d+\.\s+/.test(trimmed)) {
+        if (listTag !== "ol") {
+          flushList();
+          listTag = "ol";
+          listEl = document.createElement("ol");
+        }
+        const li = document.createElement("li");
+        appendInlineMarkdown(li, trimmed.replace(/^\d+\.\s+/, ""));
+        listEl.appendChild(li);
+        return;
+      }
+      flushList();
+      const p = document.createElement("p");
+      appendInlineMarkdown(p, trimmed);
+      frag.appendChild(p);
+    });
+
+    if (inFence && fenceLines.length > 0) {
+      const pre = document.createElement("pre");
+      pre.className = "md-code-block";
+      const code = document.createElement("code");
+      code.textContent = fenceLines.join("\n");
+      pre.appendChild(code);
+      frag.appendChild(pre);
+    }
+    flushList();
+    container.replaceChildren(frag);
+    container.classList.add("md-rendered");
+  }
+
+  function initKbMarkdownAndReader() {
+    const blocks = Array.from(document.querySelectorAll('.md-source[data-md-render="true"]'));
+    blocks.forEach(function (el) {
+      const raw = el.textContent || "";
+      el.setAttribute("data-raw-md", raw);
+      renderMarkdownInto(el, raw);
+    });
+
+    const dialog = document.getElementById("kb-reader-dialog");
+    const closeBtn = document.getElementById("kb-reader-close");
+    const titleEl = document.getElementById("kb-reader-title");
+    const metaEl = document.getElementById("kb-reader-meta");
+    const tagsEl = document.getElementById("kb-reader-tags");
+    const bodyEl = document.getElementById("kb-reader-body");
+    if (!dialog || !bodyEl) {
+      return;
+    }
+
+    function closeReader() {
+      if (typeof dialog.close === "function" && dialog.open) {
+        dialog.close();
+      } else {
+        dialog.removeAttribute("open");
+      }
+    }
+
+    if (closeBtn) {
+      closeBtn.addEventListener("click", closeReader);
+    }
+    dialog.addEventListener("click", function (ev) {
+      if (ev.target === dialog) {
+        closeReader();
+      }
+    });
+
+    document.addEventListener("click", function (ev) {
+      const btn = ev.target && ev.target.closest ? ev.target.closest("[data-kb-read-btn]") : null;
+      if (!btn) {
+        return;
+      }
+      const card = btn.closest(".kb-card");
+      const srcEl = card ? card.querySelector(".md-source") : null;
+      const raw = srcEl ? (srcEl.getAttribute("data-raw-md") || srcEl.textContent || "") : "";
+      if (titleEl) {
+        titleEl.textContent = btn.getAttribute("data-kb-title") || "Article";
+      }
+      if (metaEl) {
+        metaEl.textContent = btn.getAttribute("data-kb-meta") || "";
+      }
+      if (tagsEl) {
+        const tags = btn.getAttribute("data-kb-tags") || "";
+        tagsEl.textContent = tags ? "Tags: " + tags : "";
+      }
+      renderMarkdownInto(bodyEl, raw);
+      if (typeof dialog.showModal === "function" && !dialog.open) {
+        dialog.showModal();
+      } else {
+        dialog.setAttribute("open", "");
+      }
+    });
+  }
+
+  // ---- CMDB Visual Dependency Topology SVG ----
+  function initCmdbDepGraph() {
+    const svg = document.getElementById("cmdb-dep-graph");
+    if (!svg) {
+      return;
+    }
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    let data = null;
+    try {
+      data = JSON.parse(svg.getAttribute("data-graph") || "null");
+    } catch (_err) {
+      data = null;
+    }
+    if (!data || !data.center) {
+      return;
+    }
+
+    function svgEl(tag, attrs) {
+      const el = document.createElementNS(SVG_NS, tag);
+      if (attrs) {
+        Object.keys(attrs).forEach(function (k) {
+          el.setAttribute(k, String(attrs[k]));
+        });
+      }
+      return el;
+    }
+
+    const upstream = Array.isArray(data.upstream) ? data.upstream : [];
+    const downstream = Array.isArray(data.downstream) ? data.downstream : [];
+    const rows = Math.max(1, upstream.length, downstream.length);
+    const height = Math.max(180, rows * 68 + 40);
+    const width = 760;
+    const nodeW = 190;
+    const nodeH = 48;
+    svg.setAttribute("viewBox", "0 0 " + width + " " + height);
+    svg.replaceChildren();
+
+    const defs = svgEl("defs");
+    const marker = svgEl("marker", {
+      id: "cmdb-arrow",
+      viewBox: "0 0 10 10",
+      refX: "9",
+      refY: "5",
+      markerWidth: "6",
+      markerHeight: "6",
+      orient: "auto-start-reverse"
+    });
+    marker.appendChild(svgEl("path", { d: "M 0 0 L 10 5 L 0 10 z", fill: "#64748b" }));
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+
+    const cx = 285;
+    const cy = Math.round(height / 2 - nodeH / 2);
+
+    function drawNode(x, y, label, sub, href, isCenter) {
+      const parent = href ? svgEl("a", { href: href }) : svgEl("g", {});
+      const g = svgEl("g", {
+        class: isCenter ? "wf-node wf-node-approval wf-node-selected" : "wf-node",
+        transform: "translate(" + x + "," + y + ")"
+      });
+      g.appendChild(svgEl("rect", {
+        width: nodeW,
+        height: nodeH,
+        rx: 8,
+        ry: 8,
+        class: "wf-node-box"
+      }));
+      const t = svgEl("text", { x: 10, y: 20, class: "wf-node-title" });
+      t.textContent = label.length > 24 ? label.slice(0, 23) + "…" : label;
+      g.appendChild(t);
+      const s = svgEl("text", { x: 10, y: 37, class: "wf-node-sub" });
+      s.textContent = sub.length > 26 ? sub.slice(0, 25) + "…" : sub;
+      g.appendChild(s);
+      parent.appendChild(g);
+      svg.appendChild(parent);
+    }
+
+    function drawEdge(x1, y1, x2, y2, label) {
+      const mx = (x1 + x2) / 2;
+      svg.appendChild(svgEl("path", {
+        d: "M " + x1 + " " + y1 + " C " + mx + " " + y1 + ", " + mx + " " + y2 + ", " + x2 + " " + y2,
+        class: "wf-edge",
+        "marker-end": "url(#cmdb-arrow)"
+      }));
+      if (label) {
+        const bg = svgEl("rect", {
+          x: mx - 34,
+          y: (y1 + y2) / 2 - 12,
+          width: 68,
+          height: 15,
+          rx: 4,
+          ry: 4,
+          class: "wf-edge-label-bg"
+        });
+        svg.appendChild(bg);
+        const lbl = svgEl("text", {
+          x: mx,
+          y: (y1 + y2) / 2 - 1,
+          "text-anchor": "middle",
+          class: "wf-edge-label"
+        });
+        lbl.textContent = label;
+        svg.appendChild(lbl);
+      }
+    }
+
+    upstream.forEach(function (u, i) {
+      const y = 20 + i * 68;
+      drawEdge(cx, cy + nodeH / 2, 20 + nodeW, y + nodeH / 2, u.relation);
+      drawNode(20, y, u.name, u.type_slug + " · " + u.criticality, "/cmdb/" + encodeURIComponent(u.id), false);
+    });
+
+    downstream.forEach(function (dItem, i) {
+      const y = 20 + i * 68;
+      drawEdge(cx + nodeW, cy + nodeH / 2, 550, y + nodeH / 2, dItem.relation);
+      drawNode(550, y, dItem.name, dItem.type_slug + " · " + dItem.criticality, "/cmdb/" + encodeURIComponent(dItem.id), false);
+    });
+
+    drawNode(cx, cy, data.center.name, data.center.ci_type_slug + " · " + data.center.criticality, null, true);
+  }
+
   initTheme();
   initNav();
   initShortcuts();
+  initCreateTicketModal();
+  initVaultMaskToggle();
   initConfirmForms();
   initDoubleSubmitGuard();
   initCodeCopy();
@@ -891,4 +1474,6 @@
   initLive(consoleSearch);
   initCopilot();
   initPortalDeflection();
+  initKbMarkdownAndReader();
+  initCmdbDepGraph();
 })();

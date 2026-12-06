@@ -64,7 +64,10 @@
     </div>
     <div class="field field-full">
       <label for="vault-plaintext">Secret Payload (never logged, never in URLs)</label>
-      <textarea id="vault-plaintext" name="plaintext" rows="3" required autocomplete="off" spellcheck="false" placeholder="Paste ephemeral credential or break-glass token"></textarea>
+      <div class="vault-secret-input-row">
+        <input class="form-control" id="vault-plaintext" name="plaintext" type="password" required autocomplete="off" spellcheck="false" placeholder="Paste ephemeral credential or break-glass token">
+        <button class="btn btn-secondary btn-sm" type="button" id="vault-plaintext-toggle" aria-pressed="false">Show</button>
+      </div>
     </div>
     <div class="field field-full">
       <label class="checkbox-inline">

@@ -44,6 +44,15 @@ pub struct CreateTicketInput {
     pub description: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct UpdateTicketDetailsInput {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub kind: Option<TicketKind>,
+    pub impact: Option<Impact>,
+    pub urgency: Option<Urgency>,
+}
+
 /// Search criteria accepted by [`TicketService::search`]. Entity visibility is never
 /// part of the request: it is always derived from the caller's `AuthorizedContext`.
 #[derive(Debug, Clone, Default)]
@@ -317,6 +326,92 @@ where
                 payload_json: json!({
                     "from": prev_status.as_str(),
                     "to": new_status.as_str(),
+                })
+                .to_string(),
+                created_at: now,
+            })
+            .await?;
+
+        self.bus
+            .publish(DomainEvent::TicketUpdated {
+                ticket_id: ticket.id,
+                entity_path: ticket.entity_path.as_str().to_string(),
+                status: ticket.status.as_str().to_string(),
+                assignee_id: ticket.assignee_id,
+                occurred_at: now,
+            })
+            .await;
+
+        Ok(ticket)
+    }
+
+    pub async fn update_details(
+        &self,
+        ctx: &AuthorizedContext,
+        ticket_id: Uuid,
+        input: UpdateTicketDetailsInput,
+    ) -> Result<Ticket, TicketError> {
+        let mut ticket = self.get_ticket(ctx, ticket_id).await?;
+        ctx.require(Permission::TicketWrite, &ticket.entity_path)?;
+
+        let old_priority = ticket.priority;
+        if let Some(raw_title) = input.title {
+            let trimmed = raw_title.trim();
+            if trimmed.is_empty() {
+                return Err(TicketError::Validation("title must not be empty".into()));
+            }
+            if trimmed.chars().count() > MAX_TICKET_TITLE_CHARS {
+                return Err(TicketError::Validation(format!(
+                    "title exceeds maximum {MAX_TICKET_TITLE_CHARS} characters"
+                )));
+            }
+            ticket.title = trimmed.to_string();
+        }
+        if let Some(raw_desc) = input.description {
+            let trimmed = raw_desc.trim();
+            if trimmed.len() > MAX_TICKET_DESCRIPTION_BYTES {
+                return Err(TicketError::Validation(format!(
+                    "description exceeds maximum {MAX_TICKET_DESCRIPTION_BYTES} bytes"
+                )));
+            }
+            ticket.description = trimmed.to_string();
+        }
+        if let Some(kind) = input.kind {
+            ticket.kind = kind;
+        }
+        if let Some(impact) = input.impact {
+            ticket.impact = impact;
+        }
+        if let Some(urgency) = input.urgency {
+            ticket.urgency = urgency;
+        }
+
+        ticket.priority = Priority::from_matrix(ticket.impact, ticket.urgency);
+        if ticket.priority != old_priority {
+            let (tto, ttr) = self
+                .sla_policy
+                .deadlines(ticket.created_at, ticket.priority);
+            ticket.tto_due_at = tto;
+            ticket.ttr_due_at = ttr;
+        }
+
+        let now = Utc::now();
+        ticket.updated_at = now;
+        self.repo.update_ticket(&ticket.to_record()).await?;
+
+        self.repo
+            .append_audit(NewAuditEntry {
+                actor_id: Some(ctx.user_id),
+                entity_path: ticket.entity_path.as_str().to_string(),
+                action: "ticket.update".into(),
+                target_type: "ticket".into(),
+                target_id: ticket.id.to_string(),
+                payload_json: json!({
+                    "kind": ticket.kind.as_str(),
+                    "impact": ticket.impact.as_str(),
+                    "urgency": ticket.urgency.as_str(),
+                    "priority": ticket.priority.as_str(),
+                    "title": ticket.title,
                 })
                 .to_string(),
                 created_at: now,
@@ -844,5 +939,110 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(followup_err, TicketError::Validation(_)));
+    }
+
+    #[tokio::test]
+    async fn update_details_recomputes_priority_enforces_rbac_and_audits() {
+        let db = Arc::new(Database::connect("sqlite::memory:", 1).await.unwrap());
+        let bus = Arc::new(InMemoryBus::new(16));
+        let now = Utc::now();
+        let root = Entity {
+            id: Uuid::new_v4(),
+            parent_id: None,
+            slug: "root".into(),
+            name: "Root".into(),
+            path: EntityPath::root(),
+            created_at: now,
+        };
+        db.create_entity(&root).await.unwrap();
+        let tech = UserRecord {
+            id: Uuid::new_v4(),
+            username: "tech".into(),
+            display_name: "Tech".into(),
+            email: "tech@test.local".into(),
+            password_hash: "x".into(),
+            active: true,
+            created_at: now,
+        };
+        let reader = UserRecord {
+            id: Uuid::new_v4(),
+            username: "reader".into(),
+            display_name: "Reader".into(),
+            email: "reader@test.local".into(),
+            password_hash: "x".into(),
+            active: true,
+            created_at: now,
+        };
+        db.create_user(&tech).await.unwrap();
+        db.create_user(&reader).await.unwrap();
+
+        let tech_ctx = ctx_for(
+            tech.id,
+            "tech",
+            &root,
+            true,
+            BTreeSet::from([Permission::TicketRead, Permission::TicketWrite]),
+        );
+        let read_only_ctx = ctx_for(
+            reader.id,
+            "reader",
+            &root,
+            true,
+            BTreeSet::from([Permission::TicketRead]),
+        );
+        let svc = TicketService::new(db.clone(), bus, SlaPolicy::default());
+
+        let ticket = svc
+            .create_ticket(
+                &tech_ctx,
+                CreateTicketInput {
+                    entity_id: root.id,
+                    kind: TicketKind::Request,
+                    impact: Impact::Low,
+                    urgency: Urgency::Low,
+                    title: "Initial title".into(),
+                    description: "Initial desc".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ticket.priority, Priority::Low);
+
+        let err = svc
+            .update_details(
+                &read_only_ctx,
+                ticket.id,
+                UpdateTicketDetailsInput {
+                    impact: Some(Impact::High),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TicketError::Authz(_)));
+
+        let updated = svc
+            .update_details(
+                &tech_ctx,
+                ticket.id,
+                UpdateTicketDetailsInput {
+                    title: Some("  Updated outage title  ".into()),
+                    description: Some("Updated description".into()),
+                    kind: Some(TicketKind::Incident),
+                    impact: Some(Impact::High),
+                    urgency: Some(Urgency::High),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.title, "Updated outage title");
+        assert_eq!(updated.description, "Updated description");
+        assert_eq!(updated.kind, TicketKind::Incident);
+        assert_eq!(updated.priority, Priority::Critical);
+        assert!(updated.ttr_due_at < ticket.ttr_due_at);
+
+        let audit = db.list_audit_entries().await.unwrap();
+        ferrum_core::HashChain::verify(&audit).unwrap();
+        assert!(audit.iter().any(|e| e.action == "ticket.update"));
     }
 }

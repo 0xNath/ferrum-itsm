@@ -67,6 +67,14 @@
   {% endif %}
 </section>
 
+<section class="card" aria-labelledby="cmdb-graph-heading">
+  <h2 class="card-title" id="cmdb-graph-heading">Visual Dependency Topology</h2>
+  <p class="muted">Interactive view of upstream dependencies and downstream impacted services for <strong>{{ name }}</strong>. Click any connected CI to inspect it.</p>
+  <div class="wf-canvas-wrap">
+    <svg id="cmdb-dep-graph" class="cmdb-dep-graph" data-graph="{{ dependency_graph_json }}" viewBox="0 0 760 220" role="img" aria-label="CMDB dependency topology graph for {{ name }}"></svg>
+  </div>
+</section>
+
 <div class="grid-2">
   <section class="card" aria-labelledby="cmdb-attributes-heading">
     <h2 class="card-title" id="cmdb-attributes-heading">Validated Attributes</h2>
@@ -101,12 +109,17 @@
     {% if upstream.is_empty() %}
     <p class="muted">None.</p>
     {% else %}
-    <ul>
+    <ul class="compact-list">
       {% for rel in upstream %}
-      <li>
+      <li class="inline-actions">
         <span class="badge">{{ rel.relation_kind }}</span>
         <a href="/cmdb/{{ rel.peer_ci_id }}"><strong>{{ rel.peer_name }}</strong></a>
         <span class="muted">({{ rel.peer_type_slug }}, {{ rel.peer_criticality }})</span>
+        {% if can_write %}
+        <form method="post" action="/cmdb/{{ ci_id }}/relations/{{ rel.id }}/delete" class="inline-form">
+          <button class="btn btn-ghost btn-sm" type="submit">Remove</button>
+        </form>
+        {% endif %}
       </li>
       {% endfor %}
     </ul>
@@ -116,18 +129,100 @@
     {% if downstream.is_empty() %}
     <p class="muted">None.</p>
     {% else %}
-    <ul>
+    <ul class="compact-list">
       {% for rel in downstream %}
-      <li>
+      <li class="inline-actions">
         <span class="badge">{{ rel.relation_kind }}</span>
         <a href="/cmdb/{{ rel.peer_ci_id }}"><strong>{{ rel.peer_name }}</strong></a>
         <span class="muted">({{ rel.peer_type_slug }}, {{ rel.peer_criticality }})</span>
+        {% if can_write %}
+        <form method="post" action="/cmdb/{{ ci_id }}/relations/{{ rel.id }}/delete" class="inline-form">
+          <button class="btn btn-ghost btn-sm" type="submit">Remove</button>
+        </form>
+        {% endif %}
       </li>
       {% endfor %}
     </ul>
     {% endif %}
   </section>
 </div>
+
+{% if can_write %}
+<div class="grid-2">
+  <section class="card" aria-labelledby="cmdb-edit-heading">
+    <h2 class="card-title" id="cmdb-edit-heading">Edit Configuration Item</h2>
+    <form method="post" action="/cmdb/{{ ci_id }}/update">
+      <div class="grid-3">
+        <div class="form-group">
+          <label class="form-label" for="edit-ci-name">Name</label>
+          <input class="form-control" id="edit-ci-name" name="name" type="text" value="{{ name }}" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="edit-ci-status">Status</label>
+          <select class="form-control" id="edit-ci-status" name="status">
+            <option value="Active" {% if status == "Active" %}selected{% endif %}>Active</option>
+            <option value="Maintenance" {% if status == "Maintenance" %}selected{% endif %}>Maintenance</option>
+            <option value="Retired" {% if status == "Retired" %}selected{% endif %}>Retired</option>
+            <option value="ShadowIt" {% if status == "ShadowIt" %}selected{% endif %}>ShadowIt</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="edit-ci-crit">Criticality</label>
+          <select class="form-control" id="edit-ci-crit" name="criticality">
+            <option value="Critical" {% if criticality == "Critical" %}selected{% endif %}>Critical</option>
+            <option value="High" {% if criticality == "High" %}selected{% endif %}>High</option>
+            <option value="Medium" {% if criticality == "Medium" %}selected{% endif %}>Medium</option>
+            <option value="Low" {% if criticality == "Low" %}selected{% endif %}>Low</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="edit-ci-attrs">Attributes (JSON object)</label>
+        <textarea class="form-control mono" id="edit-ci-attrs" name="attributes_json" rows="4">{{ attributes_json_pretty }}</textarea>
+      </div>
+      <button class="btn btn-primary" type="submit">Save CI Changes</button>
+    </form>
+  </section>
+
+  <section class="card" aria-labelledby="cmdb-add-rel-heading">
+    <h2 class="card-title" id="cmdb-add-rel-heading">Add Dependency Relation</h2>
+    {% if peer_cis.is_empty() %}
+    <p class="muted">No other CIs available to link in your write scope.</p>
+    {% else %}
+    <form method="post" action="/cmdb/{{ ci_id }}/relations">
+      <div class="form-group">
+        <label class="form-label" for="rel-dir">Direction</label>
+        <select class="form-control" id="rel-dir" name="direction">
+          <option value="upstream">Upstream ({{ name }} depends on / runs on Peer)</option>
+          <option value="downstream">Downstream (Peer depends on / runs on {{ name }})</option>
+        </select>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label" for="rel-kind">Relation Kind</label>
+          <select class="form-control" id="rel-kind" name="relation_kind">
+            <option value="DependsOn">DependsOn</option>
+            <option value="RunsOn">RunsOn</option>
+            <option value="ConnectsTo">ConnectsTo</option>
+            <option value="Impacts">Impacts</option>
+            <option value="OwnedBy">OwnedBy</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="rel-peer">Peer CI</label>
+          <select class="form-control" id="rel-peer" name="peer_ci_id">
+            {% for p in peer_cis %}
+            <option value="{{ p.id }}">{{ p.name }} ({{ p.ci_type_slug }} · {{ p.entity_path }})</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <button class="btn btn-primary" type="submit">Add Relation</button>
+    </form>
+    {% endif %}
+  </section>
+</div>
+{% endif %}
 
 <section class="card" aria-labelledby="cmdb-linked-tickets-heading">
   <h2 class="card-title" id="cmdb-linked-tickets-heading">Linked Tickets &amp; Changes</h2>

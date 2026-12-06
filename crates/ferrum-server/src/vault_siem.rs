@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use askama::Template;
 use axum::Json;
 use axum::extract::{Form, Path, Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use chrono::{DateTime, Duration, Utc};
@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::state::AppState;
+use crate::state::{AppState, NavCaps};
 
 fn module_disabled_response(name: &str) -> Response {
     (
@@ -208,11 +208,22 @@ pub async fn api_siem_export(
     };
     match state.siem.export(&ctx, fmt).await {
         Ok(body) => {
+            let ext = match fmt {
+                SiemExportFormat::Json => "json",
+                SiemExportFormat::Cef => "cef",
+                SiemExportFormat::Syslog => "log",
+                SiemExportFormat::Grail => "grail.json",
+            };
             let mut resp = (StatusCode::OK, body).into_response();
             resp.headers_mut()
                 .insert(CONTENT_TYPE, HeaderValue::from_static(fmt.content_type()));
             resp.headers_mut()
                 .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            if let Ok(disp) = HeaderValue::from_str(&format!(
+                "attachment; filename=\"ferrum-siem-export.{ext}\""
+            )) {
+                resp.headers_mut().insert(CONTENT_DISPOSITION, disp);
+            }
             resp
         }
         Err(err) => siem_err_response(err),
@@ -285,6 +296,7 @@ struct VaultRowVm {
 #[derive(Template)]
 #[template(path = "vault.html")]
 struct VaultTemplate {
+    nav: NavCaps,
     active_count: usize,
     pending_count: usize,
     burned_count: usize,
@@ -421,6 +433,7 @@ async fn render_vault_page(
     };
 
     let tpl = VaultTemplate {
+        nav: NavCaps::from_ctx(ctx),
         active_count,
         pending_count,
         burned_count,
@@ -465,9 +478,25 @@ pub struct VaultCreateForm {
     #[serde(default)]
     pub require_second_approver: Option<String>,
     #[serde(default)]
-    pub ttl_hours: Option<i64>,
+    pub ttl_hours: Option<String>,
     #[serde(default)]
-    pub rotation_days: Option<i64>,
+    pub rotation_days: Option<String>,
+}
+
+fn parse_optional_positive_i64(
+    raw: Option<&str>,
+    field_label: &str,
+) -> Result<Option<i64>, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let val = trimmed
+        .parse::<i64>()
+        .map_err(|_| format!("{field_label} must be a positive whole number"))?;
+    if val <= 0 {
+        return Err(format!("{field_label} must be greater than zero"));
+    }
+    Ok(Some(val))
 }
 
 pub async fn vault_create_form(
@@ -484,11 +513,22 @@ pub async fn vault_create_form(
     if !has_any_vault_perm(&ctx) {
         return (StatusCode::FORBIDDEN, "vault permission required").into_response();
     }
-    let ttl_secs = form.ttl_hours.unwrap_or(24).clamp(1, 720) * 3600;
-    let rotation_due_at = form
-        .rotation_days
-        .filter(|d| *d > 0)
-        .map(|d| Utc::now() + Duration::days(d));
+    let ttl_hours = match parse_optional_positive_i64(form.ttl_hours.as_deref(), "TTL (hours)") {
+        Ok(val) => val.unwrap_or(24).clamp(1, 720),
+        Err(msg) => {
+            return render_vault_page(&state, &ctx, None, Some(msg), StatusCode::BAD_REQUEST).await;
+        }
+    };
+    let rotation_days =
+        match parse_optional_positive_i64(form.rotation_days.as_deref(), "Rotation Due (days)") {
+            Ok(val) => val.map(|d| d.clamp(1, 365)),
+            Err(msg) => {
+                return render_vault_page(&state, &ctx, None, Some(msg), StatusCode::BAD_REQUEST)
+                    .await;
+            }
+        };
+    let ttl_secs = ttl_hours * 3600;
+    let rotation_due_at = rotation_days.map(|d| Utc::now() + Duration::days(d));
     let input = CreateSecretInput {
         entity_path: form.entity_path,
         label: form.label,
@@ -588,6 +628,7 @@ struct SiemRecordVm {
 #[derive(Template)]
 #[template(path = "siem.html")]
 struct SiemTemplate {
+    nav: NavCaps,
     chain_valid: bool,
     chain_error: Option<String>,
     total_events: usize,
@@ -673,6 +714,7 @@ pub async fn siem_page(
         .collect();
 
     let tpl = SiemTemplate {
+        nav: NavCaps::from_ctx(&ctx),
         chain_valid: snap.chain_valid,
         chain_error: snap.chain_error,
         total_events: snap.compliance.total_events,

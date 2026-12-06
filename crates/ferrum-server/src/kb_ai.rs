@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::state::{AppState, is_technician};
+use crate::state::{AppState, NavCaps, is_technician};
 
 fn module_disabled_response(name: &str) -> Response {
     (
@@ -62,7 +62,9 @@ fn ai_err_response(err: AiError) -> Response {
         AiError::BudgetExceeded { .. } => StatusCode::TOO_MANY_REQUESTS,
         AiError::SecretBlocked(_) => StatusCode::UNPROCESSABLE_ENTITY,
         AiError::ProviderUnavailable(_) => StatusCode::BAD_GATEWAY,
-        AiError::InvalidConfig(_) | AiError::WorkflowInvalid(_) => StatusCode::BAD_REQUEST,
+        AiError::InvalidConfig(_) | AiError::WorkflowInvalid(_) | AiError::Validation(_) => {
+            StatusCode::BAD_REQUEST
+        }
         AiError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, Json(json!({ "error": err.to_string() }))).into_response()
@@ -249,8 +251,12 @@ async fn resolve_copilot_request(
             ticket.title,
             ticket.description
         );
-        for f in followups.iter().take(6) {
-            assembled.push_str(&format!("- {}: {}\n", f.author_name, f.body));
+        for f in followups.iter().take(10) {
+            if f.is_private {
+                assembled.push_str(&format!("- [PRIVATE] {}: {}\n", f.author_name, f.body));
+            } else {
+                assembled.push_str(&format!("- {}: {}\n", f.author_name, f.body));
+            }
         }
         if !body.prompt.trim().is_empty() {
             assembled.push_str(&format!("\nAdditional instruction: {}", body.prompt.trim()));
@@ -452,6 +458,45 @@ pub async fn api_ai_finops_csv(State(state): State<AppState>, headers: HeaderMap
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UpsertAiPolicyReq {
+    pub entity_path: String,
+    pub sovereign_only: bool,
+    pub monthly_budget_usd: f64,
+    pub monthly_token_limit: i64,
+}
+
+pub async fn api_upsert_ai_policy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<UpsertAiPolicyReq>,
+) -> Response {
+    if !state.modules.is_enabled(ModuleId::SovereignAi) {
+        return module_disabled_response("sovereign_ai");
+    }
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    };
+    match state
+        .ai
+        .upsert_entity_policy(
+            &ctx,
+            &req.entity_path,
+            req.sovereign_only,
+            req.monthly_budget_usd,
+            req.monthly_token_limit,
+        )
+        .await
+    {
+        Ok(policy) => (StatusCode::OK, Json(policy)).into_response(),
+        Err(err) => ai_err_response(err),
+    }
+}
+
 // --- SSR UI: Knowledge Base Explorer (/kb) & FinOps Dashboard (/admin/finops) ---
 
 struct KbArticleView {
@@ -469,6 +514,9 @@ struct KbArticleView {
 #[derive(Template)]
 #[template(path = "kb.html")]
 struct KbTemplate {
+    nav: NavCaps,
+    show_console: bool,
+    username: String,
     articles: Vec<KbArticleView>,
     entities: Vec<Entity>,
     q: String,
@@ -541,6 +589,9 @@ async fn render_kb_page(
         .collect();
 
     let tpl = KbTemplate {
+        nav: NavCaps::from_ctx(ctx),
+        show_console: crate::state::is_technician(ctx),
+        username: ctx.display_name.clone(),
         articles: views,
         entities: writable_entities,
         q: q_val,
@@ -743,6 +794,7 @@ struct UsageRow {
 #[derive(Template)]
 #[template(path = "finops.html")]
 struct FinopsTemplate {
+    nav: NavCaps,
     total_cost_str: String,
     total_budget_str: String,
     sovereign_ratio_str: String,
@@ -752,6 +804,23 @@ struct FinopsTemplate {
     total_tokens: i64,
     entities: Vec<EntityFinopsRow>,
     recent_usage: Vec<UsageRow>,
+    can_manage_policies: bool,
+    manageable_entities: Vec<Entity>,
+    message: String,
+    flash_error: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct FinopsQuery {
+    #[serde(default)]
+    pub msg: String,
+}
+
+fn resolve_finops_notice(code: &str) -> &'static str {
+    match code {
+        "policy_updated" => "AI governance policy updated and recorded in the audit hash chain.",
+        _ => "",
+    }
 }
 
 fn pct_bucket_class(pct: u8) -> &'static str {
@@ -770,14 +839,14 @@ fn pct_bucket_class(pct: u8) -> &'static str {
     }
 }
 
-pub async fn finops_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if !state.modules.is_enabled(ModuleId::SovereignAi) {
-        return (StatusCode::NOT_FOUND, "Sovereign AI module is disabled").into_response();
-    }
-    let Some(ctx) = state.authenticate_headers(&headers).await else {
-        return Redirect::to("/login").into_response();
-    };
-    let report = match state.ai.get_finops_report(&ctx).await {
+async fn render_finops_page(
+    state: &AppState,
+    ctx: &ferrum_core::AuthorizedContext,
+    message: &str,
+    flash_error: Option<String>,
+    status: StatusCode,
+) -> Response {
+    let report = match state.ai.get_finops_report(ctx).await {
         Ok(r) => r,
         Err(AiError::Authz(_)) => {
             return (StatusCode::FORBIDDEN, "Missing ai:finops_read permission").into_response();
@@ -828,7 +897,18 @@ pub async fn finops_page(State(state): State<AppState>, headers: HeaderMap) -> R
         })
         .collect();
 
+    let manageable_entities: Vec<Entity> = state
+        .db
+        .list_entities()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| ctx.can(Permission::EntityAdmin, &e.path))
+        .collect();
+    let can_manage_policies = !manageable_entities.is_empty();
+
     let tpl = FinopsTemplate {
+        nav: NavCaps::from_ctx(ctx),
         total_cost_str: format!("${:.2}", report.total_cost_usd),
         total_budget_str: format!("${:.2}", report.total_budget_usd),
         sovereign_ratio_str: format!("{:.1}%", report.sovereign_local_ratio_pct),
@@ -838,10 +918,82 @@ pub async fn finops_page(State(state): State<AppState>, headers: HeaderMap) -> R
         total_tokens: report.total_tokens,
         entities,
         recent_usage,
+        can_manage_policies,
+        manageable_entities,
+        message: message.to_string(),
+        flash_error,
     };
 
     match tpl.render() {
-        Ok(html) => Html(html).into_response(),
+        Ok(html) => (status, Html(html)).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+pub async fn finops_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<FinopsQuery>,
+) -> Response {
+    if !state.modules.is_enabled(ModuleId::SovereignAi) {
+        return (StatusCode::NOT_FOUND, "Sovereign AI module is disabled").into_response();
+    }
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    render_finops_page(
+        &state,
+        &ctx,
+        resolve_finops_notice(&q.msg),
+        None,
+        StatusCode::OK,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FinopsPolicyForm {
+    pub entity_path: String,
+    pub sovereign_only: String,
+    pub monthly_budget_usd: f64,
+    pub monthly_token_limit: i64,
+}
+
+pub async fn finops_upsert_policy_form(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<FinopsPolicyForm>,
+) -> Response {
+    if !state.modules.is_enabled(ModuleId::SovereignAi) {
+        return (StatusCode::NOT_FOUND, "Sovereign AI module is disabled").into_response();
+    }
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if !ctx.can_anywhere(Permission::EntityAdmin) {
+        return (StatusCode::FORBIDDEN, "entity:admin permission required").into_response();
+    }
+    let sovereign_only = matches!(form.sovereign_only.trim(), "true" | "1" | "on" | "yes");
+    match state
+        .ai
+        .upsert_entity_policy(
+            &ctx,
+            &form.entity_path,
+            sovereign_only,
+            form.monthly_budget_usd,
+            form.monthly_token_limit,
+        )
+        .await
+    {
+        Ok(_) => Redirect::to("/admin/finops?msg=policy_updated").into_response(),
+        Err(err) => {
+            let status = match &err {
+                AiError::Authz(_) => StatusCode::FORBIDDEN,
+                AiError::NotFound(_) => StatusCode::NOT_FOUND,
+                AiError::Validation(_) => StatusCode::BAD_REQUEST,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            render_finops_page(&state, &ctx, "", Some(err.to_string()), status).await
+        }
     }
 }

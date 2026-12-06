@@ -141,6 +141,19 @@ async fn static_assets_serve_200_etag_304_and_strict_security_headers() {
         );
         let body = resp.text().await.unwrap();
         assert!(!body.trim().is_empty(), "{path} body must not be empty");
+        if path == "/static/css/app.css" {
+            assert!(
+                body.contains(".btn.navbar-toggle"),
+                "app.css must qualify .btn.navbar-toggle so .btn does not show mobile Menu button on desktop"
+            );
+        } else if path == "/static/js/app.js" {
+            assert!(
+                body.contains("#main-content input[type=\"search\"]")
+                    && body.contains("quick-search-dialog")
+                    && body.contains("NumpadDivide"),
+                "app.js must scope inline search to #main-content, support NumpadDivide, and fall back to quick-search-dialog"
+            );
+        }
 
         // Conditional request with matching ETag must return 304 Not Modified.
         let not_modified = client

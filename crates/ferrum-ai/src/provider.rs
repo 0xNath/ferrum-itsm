@@ -44,6 +44,8 @@ pub enum AiError {
     ProviderUnavailable(String),
     #[error("invalid AI provider configuration: {0}")]
     InvalidConfig(String),
+    #[error("validation error: {0}")]
+    Validation(String),
     #[error("generated workflow failed DAG validation: {0}")]
     WorkflowInvalid(String),
     #[error("not found: {0}")]
@@ -280,48 +282,134 @@ impl LlmProvider for DeterministicLocalProvider {
     async fn complete(&self, req: &LlmRequest) -> Result<LlmResponse, AiError> {
         let started = Instant::now();
         let prompt_tokens = estimate_tokens(&req.system_prompt) + estimate_tokens(&req.user_prompt);
-        let first_line = req
+
+        let lines: Vec<&str> = req
             .user_prompt
             .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("ITSM request")
-            .trim();
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        let headline = lines.first().copied().unwrap_or("ITSM request");
+
+        let mut description_lines = Vec::new();
+        let mut public_notes = Vec::new();
+        let mut private_notes = Vec::new();
+        let mut in_kb_context = false;
+        for line in lines.iter().skip(1) {
+            if *line == "Authorized Knowledge Base Context:" {
+                in_kb_context = true;
+                continue;
+            }
+            if in_kb_context || line.starts_with("Additional instruction:") {
+                continue;
+            }
+            if let Some(note) = line.strip_prefix("- [PRIVATE]") {
+                private_notes.push(note.trim());
+            } else if let Some(note) = line.strip_prefix("- ") {
+                public_notes.push(note.trim());
+            } else {
+                description_lines.push(*line);
+            }
+        }
+
+        let summary_fact = description_lines
+            .first()
+            .copied()
+            .or_else(|| public_notes.last().copied())
+            .unwrap_or("See ticket metadata for full details.");
+        let latest_public_note = public_notes.last().copied();
+        let total_notes = public_notes.len() + private_notes.len();
 
         let text = match req.action.as_str() {
-            "summarize_ticket" => format!(
-                "Executive Summary: {first_line}\n\nKey Findings:\n- Scope validated within caller entity ACL.\n- Grounded against sovereign Knowledge Base context.\n- Recommended Next Step: Verify upstream dependency health and update requester."
-            ),
-            "draft_reply" => format!(
-                "Hello,\n\nThank you for reporting this issue ({first_line}). Our engineering team has reviewed your ticket and matched relevant Knowledge Base procedures.\n\nNext steps:\n1. We are validating service connectivity and configuration.\n2. Please confirm if the issue persists after retrying.\n\nBest regards,\nFerrum ITSM Support"
-            ),
+            "summarize_ticket" => {
+                let mut out = format!(
+                    "Executive Summary: {headline}\n\nDetails: {summary_fact}\n\nKey Findings:\n- Timeline Notes Reviewed: {total_notes} ({} public, {} internal).",
+                    public_notes.len(),
+                    private_notes.len()
+                );
+                if let Some(note) = private_notes.last().copied().or(latest_public_note) {
+                    out.push_str(&format!("\n- Latest Note: {note}"));
+                }
+                out.push_str(
+                    "\n- Scope validated within caller entity ACL and grounded in sovereign KB context.",
+                );
+                out
+            }
+            "draft_reply" => {
+                // Privacy invariant: NEVER include `[PRIVATE]` technician notes in requester-facing drafts.
+                let mut out = format!(
+                    "Hello,\n\nThank you for contacting IT support regarding: {headline}.\n\nWe reviewed your report ({summary_fact})."
+                );
+                if let Some(pub_note) = latest_public_note {
+                    out.push_str(&format!(" Latest public update on file: \"{pub_note}\"."));
+                }
+                out.push_str(
+                    "\n\nNext steps:\n1. Our engineering team is actively validating affected services and applying remediation.\n2. Please reply here if the symptom changes or you have additional screenshots.\n\nBest regards,\nFerrum ITSM Support",
+                );
+                out
+            }
             "auto_triage" => {
                 let lower = req.user_prompt.to_lowercase();
-                let (category, priority, team) = if lower.contains("vpn")
+                let (category, impact, urgency, priority, team, cue) = if lower.contains("vpn")
                     || lower.contains("bgp")
+                    || lower.contains("gateway")
                     || lower.contains("network")
                 {
-                    ("Network / VPN", "High", "NetOps")
+                    (
+                        "Network / VPN",
+                        "High",
+                        "High",
+                        "Critical",
+                        "NetOps",
+                        "Matched network/VPN gateway indicators in ticket context",
+                    )
                 } else if lower.contains("postgres")
                     || lower.contains("database")
                     || lower.contains("sql")
                 {
-                    ("Database / Storage", "High", "DBA / SRE")
+                    (
+                        "Database / Storage",
+                        "High",
+                        "Medium",
+                        "High",
+                        "DBA / SRE",
+                        "Matched database/storage indicators in ticket context",
+                    )
                 } else if lower.contains("password")
                     || lower.contains("mfa")
                     || lower.contains("login")
+                    || lower.contains("sso")
                 {
-                    ("Identity & Access", "Medium", "IAM Desk")
+                    (
+                        "Identity & Access",
+                        "Medium",
+                        "Medium",
+                        "Medium",
+                        "IAM Desk",
+                        "Matched authentication/identity indicators in ticket context",
+                    )
                 } else {
-                    ("General Infrastructure", "Medium", "Service Desk L2")
+                    (
+                        "General Infrastructure",
+                        "Medium",
+                        "Medium",
+                        "Medium",
+                        "Service Desk L2",
+                        "Classified from full ticket description and timeline notes",
+                    )
                 };
                 format!(
-                    "Auto-Triage Recommendation:\n- Suggested Category: {category}\n- Suggested Priority: {priority}\n- Suggested Queue: {team}\n- Rationale: Derived locally from ticket metadata and ACL-scoped KB matches."
+                    "Auto-Triage Recommendation for {headline}:\n- Suggested Category: {category}\n- Suggested Impact / Urgency: {impact} / {urgency}\n- Suggested Priority: {priority}\n- Suggested Queue: {team}\n- Rationale: {cue} ({summary_fact})."
                 )
             }
-            "generate_kb_draft" => format!(
-                "# Resolution Runbook: {first_line}\n\n## Symptoms\n- Reported via Ferrum ITSM incident workflow.\n\n## Verification Steps\n1. Confirm affected CI health and recent change freeze status.\n2. Inspect service logs and network latency.\n\n## Resolution\n- Apply the validated remediation steps and verify recovery metrics."
-            ),
-            _ => format!("Sovereign AI response for {first_line}."),
+            "generate_kb_draft" => {
+                let verification = latest_public_note
+                    .unwrap_or("Verify affected CI health and check active change freeze windows.");
+                format!(
+                    "# Resolution Runbook: {headline}\n\n## Symptoms\n- {summary_fact}\n\n## Investigation & Verification\n1. Confirm affected CI health and dependencies in CMDB.\n2. Review observed findings: {verification}\n\n## Resolution\n- Apply the remediation steps, verify recovery metrics, and close the incident."
+                )
+            }
+            _ => format!("Sovereign AI response for {headline}: {summary_fact}"),
         };
 
         let completion_tokens = estimate_tokens(&text);
@@ -479,5 +567,60 @@ mod tests {
                 "cloud provider must reject SSRF target {bad_cloud}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn deterministic_provider_uses_context_and_never_leaks_private_notes_into_draft_reply() {
+        let provider = DeterministicLocalProvider::new("local-test");
+        let prompt = "Ticket #42 (Incident / High / InProgress): Office access failure\n\
+                      Paris badge readers fail to authenticate after firmware upgrade.\n\
+                      - User: Confirmed my badge still works at Lyon.\n\
+                      - [PRIVATE] Tech: INTERNAL_KEY_TOKEN_XYZ rotation needed on HSM.\n";
+
+        let summary = provider
+            .complete(&LlmRequest {
+                action: "summarize_ticket".into(),
+                system_prompt: String::new(),
+                user_prompt: prompt.into(),
+                max_tokens: 256,
+                temperature: 0.2,
+            })
+            .await
+            .unwrap();
+        assert!(summary.text.contains("Paris badge readers fail"));
+        assert!(summary.text.contains("2 (1 public, 1 internal)"));
+
+        let reply = provider
+            .complete(&LlmRequest {
+                action: "draft_reply".into(),
+                system_prompt: String::new(),
+                user_prompt: prompt.into(),
+                max_tokens: 256,
+                temperature: 0.2,
+            })
+            .await
+            .unwrap();
+        assert!(
+            reply
+                .text
+                .contains("Confirmed my badge still works at Lyon")
+        );
+        assert!(!reply.text.contains("INTERNAL_KEY_TOKEN_XYZ"));
+        assert!(!reply.text.contains("[PRIVATE]"));
+
+        let triage =
+            provider
+                .complete(&LlmRequest {
+                    action: "auto_triage".into(),
+                    system_prompt: String::new(),
+                    user_prompt:
+                        "Ticket #99: Latency alert\nPostgres primary replication lag on EU node."
+                            .into(),
+                    max_tokens: 256,
+                    temperature: 0.2,
+                })
+                .await
+                .unwrap();
+        assert!(triage.text.contains("Database / Storage"));
     }
 }

@@ -47,6 +47,8 @@ pub enum CmdbError {
     EntityNotFound,
     #[error("ticket not found")]
     TicketNotFound,
+    #[error("CI relation not found")]
+    RelationNotFound,
     #[error("drift finding not found")]
     FindingNotFound,
     #[error("validation error: {0}")]
@@ -77,6 +79,8 @@ pub struct CiListFilter {
     pub ci_type_slug: Option<String>,
     pub status: Option<CiStatus>,
     pub criticality: Option<Criticality>,
+    pub q: Option<String>,
+    pub entity_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,12 +241,44 @@ where
         ctx: &AuthorizedContext,
         filter: &CiListFilter,
     ) -> Result<Vec<CiItem>, CmdbError> {
+        let q_lower = filter
+            .q
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+        let entity_prefix = match filter
+            .entity_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => match ferrum_core::EntityPath::parse(raw) {
+                Ok(p) => Some(p),
+                Err(_) => return Ok(Vec::new()),
+            },
+            None => None,
+        };
+
         let recs = self.repo.list_cis().await?;
         let mut out = Vec::new();
         for rec in recs {
             let ci = CiItem::from_record(rec).map_err(CmdbError::Validation)?;
             if !ctx.can(Permission::CmdbRead, &ci.entity_path) {
                 continue;
+            }
+            if let Some(prefix) = &entity_prefix
+                && !ci.entity_path.as_str().starts_with(prefix.as_str())
+            {
+                continue;
+            }
+            if let Some(needle) = &q_lower {
+                let matches = ci.name.to_lowercase().contains(needle)
+                    || ci.external_key.to_lowercase().contains(needle)
+                    || ci.ci_type_slug.to_lowercase().contains(needle);
+                if !matches {
+                    continue;
+                }
             }
             if let Some(slug) = &filter.ci_type_slug
                 && !slug.is_empty()
@@ -423,6 +459,64 @@ where
         Ok(rel)
     }
 
+    pub async fn remove_relation(
+        &self,
+        ctx: &AuthorizedContext,
+        relation_id: Uuid,
+    ) -> Result<(), CmdbError> {
+        require_anywhere(ctx, Permission::CmdbWrite)?;
+        let rec = self
+            .repo
+            .get_ci_relation(relation_id)
+            .await?
+            .ok_or(CmdbError::RelationNotFound)?;
+        let src_rec = self
+            .repo
+            .get_ci(rec.source_ci_id)
+            .await?
+            .ok_or(CmdbError::CiNotFound)?;
+        let dst_rec = self
+            .repo
+            .get_ci(rec.target_ci_id)
+            .await?
+            .ok_or(CmdbError::CiNotFound)?;
+        let src = CiItem::from_record(src_rec).map_err(CmdbError::Validation)?;
+        let dst = CiItem::from_record(dst_rec).map_err(CmdbError::Validation)?;
+
+        ctx.require(Permission::CmdbWrite, &src.entity_path)?;
+        ctx.require(Permission::CmdbWrite, &dst.entity_path)?;
+
+        if self.repo.delete_ci_relation(relation_id).await? {
+            let now = Utc::now();
+            let audit = self
+                .repo
+                .append_audit(NewAuditEntry {
+                    actor_id: Some(ctx.user_id),
+                    entity_path: src.entity_path.as_str().to_string(),
+                    action: "cmdb.relation_removed".into(),
+                    target_type: "ci_relation".into(),
+                    target_id: relation_id.to_string(),
+                    payload_json: json!({
+                        "source_ci_id": rec.source_ci_id,
+                        "target_ci_id": rec.target_ci_id,
+                        "relation_kind": rec.relation_kind,
+                    })
+                    .to_string(),
+                    created_at: now,
+                })
+                .await?;
+            self.bus
+                .publish(DomainEvent::AuditRecorded {
+                    audit_id: audit.id,
+                    entity_path: audit.entity_path,
+                    action: audit.action,
+                    occurred_at: now,
+                })
+                .await;
+        }
+        Ok(())
+    }
+
     /// Returns `(upstream, downstream)` relations for a CI visible to `ctx`.
     /// - `upstream`: CIs that `ci_id` depends on / runs on (`source == ci_id`)
     /// - `downstream`: CIs that depend on / run on `ci_id` (`target == ci_id`)
@@ -525,6 +619,50 @@ where
                 created_at: now,
             })
             .await?;
+
+        let (_, report) = self.list_cis_for_ticket(ctx, ticket_id).await?;
+        Ok(report)
+    }
+
+    pub async fn unlink_ci_from_ticket(
+        &self,
+        ctx: &AuthorizedContext,
+        ticket_id: Uuid,
+        ci_id: Uuid,
+    ) -> Result<BlastRadiusReport, CmdbError> {
+        require_anywhere(ctx, Permission::TicketWrite)?;
+        require_anywhere(ctx, Permission::CmdbWrite)?;
+        let ticket = self
+            .repo
+            .get_ticket(ticket_id)
+            .await?
+            .ok_or(CmdbError::TicketNotFound)?;
+        let ticket_entity = ferrum_core::EntityPath::parse(&ticket.entity_path)
+            .map_err(|e| CmdbError::Validation(e.to_string()))?;
+        ctx.require(Permission::TicketWrite, &ticket_entity)?;
+
+        let ci = self.get_ci(ctx, ci_id).await?;
+        ctx.require(Permission::CmdbWrite, &ci.entity_path)?;
+
+        let removed = self.repo.unlink_ticket_ci(ticket_id, ci.id).await?;
+        if removed {
+            let now = Utc::now();
+            self.repo
+                .append_audit(NewAuditEntry {
+                    actor_id: Some(ctx.user_id),
+                    entity_path: ticket.entity_path.clone(),
+                    action: "cmdb.ticket_ci_unlinked".into(),
+                    target_type: "ticket".into(),
+                    target_id: ticket_id.to_string(),
+                    payload_json: json!({
+                        "ci_id": ci.id,
+                        "ci_name": ci.name,
+                    })
+                    .to_string(),
+                    created_at: now,
+                })
+                .await?;
+        }
 
         let (_, report) = self.list_cis_for_ticket(ctx, ticket_id).await?;
         Ok(report)

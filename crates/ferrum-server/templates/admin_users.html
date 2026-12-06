@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% block title %}Users &amp; Accounts - Ferrum ITSM{% endblock %}
+{% block content %}
+<div class="kpi-row">
+  <div class="kpi">
+    <div class="kpi-label">Visible Accounts</div>
+    <div class="kpi-value">{{ users.len() }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">Active Accounts</div>
+    <div class="kpi-value">{{ active_count }}</div>
+  </div>
+  <div class="kpi">
+    <div class="kpi-label">IAM Governance</div>
+    <div class="kpi-value">Scoped EntityAdmin</div>
+  </div>
+</div>
+
+{% if !message.is_empty() %}
+<div class="alert alert-success">{{ message }}</div>
+{% endif %}
+
+{% match flash_error %}
+{% when Some with (err) %}
+<div class="alert alert-danger">{{ err }}</div>
+{% when None %}{% endmatch %}
+
+<section class="card" aria-labelledby="create-user-heading">
+  <h1 class="card-title" id="create-user-heading">Create User Account</h1>
+  <p class="muted">Create staff or requester accounts with Argon2id password hashing (minimum 12 characters). All account actions are recorded in the SHA-256 audit hash chain.</p>
+  <form method="post" action="/admin/users">
+    <div class="grid-3">
+      <div class="form-group">
+        <label class="form-label" for="usr-username">Username</label>
+        <input class="form-control" id="usr-username" name="username" type="text" placeholder="alice.dupont" maxlength="64" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="usr-display-name">Display Name</label>
+        <input class="form-control" id="usr-display-name" name="display_name" type="text" placeholder="Alice Dupont" maxlength="120" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="usr-email">Email</label>
+        <input class="form-control" id="usr-email" name="email" type="email" placeholder="alice@acme.corp" maxlength="254" required>
+      </div>
+    </div>
+    <div class="grid-3">
+      <div class="form-group">
+        <label class="form-label" for="usr-password">Initial Password (min 12 chars)</label>
+        <input class="form-control" id="usr-password" name="password" type="password" minlength="12" autocomplete="new-password" required>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="usr-entity">Initial Entity Scope (optional for root)</label>
+        <select class="form-control" id="usr-entity" name="entity_id">
+          <option value="">-- No initial entity --</option>
+          {% for e in entities %}
+          <option value="{{ e.id }}">{{ e.name }} ({{ e.path }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="usr-role">Initial Role (optional)</label>
+        <select class="form-control" id="usr-role" name="role_id">
+          <option value="">-- No initial role --</option>
+          {% for r in roles %}
+          <option value="{{ r.id }}">{{ r.name }} ({{ r.perm_count }} perms)</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="inline-actions">
+      <label class="form-check-inline">
+        <input type="checkbox" name="recursive" value="true" checked>
+        Inherit role recursively to child entities
+      </label>
+      <button class="btn btn-primary" type="submit">Create User</button>
+      <a class="btn btn-secondary" href="/admin/roles">Manage Role Assignments</a>
+    </div>
+  </form>
+</section>
+
+<section class="card" aria-labelledby="users-directory-heading">
+  <h2 class="card-title" id="users-directory-heading">User Directory</h2>
+  <div class="table-wrap">
+    <table class="table">
+      <caption class="sr-only">User accounts within your entity admin scope</caption>
+      <thead>
+        <tr>
+          <th>User</th>
+          <th>Assigned Roles</th>
+          <th>Status</th>
+          <th>Profile &amp; Activation</th>
+          <th>Reset Password</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if users.is_empty() %}
+        <tr>
+          <td colspan="5" class="muted">No users found within your entity:admin scope.</td>
+        </tr>
+        {% else %}
+        {% for u in users %}
+        <tr>
+          <td>
+            <strong>{{ u.display_name }}</strong>
+            <div class="mono muted">{{ u.username }} · {{ u.email }}</div>
+            <div class="muted">Created {{ u.created_at }}</div>
+          </td>
+          <td class="mono">{{ u.roles_summary }}</td>
+          <td>
+            {% if u.active %}
+            <span class="badge sla-ontrack">Active</span>
+            {% else %}
+            <span class="badge badge-critical">Inactive</span>
+            {% endif %}
+          </td>
+          <td>
+            <form method="post" action="/admin/users/{{ u.id }}/update" class="user-inline-form">
+              <input class="form-control form-control-sm" type="text" name="display_name" value="{{ u.display_name }}" maxlength="120" aria-label="Display name for {{ u.username }}" required>
+              <input class="form-control form-control-sm" type="email" name="email" value="{{ u.email }}" maxlength="254" aria-label="Email for {{ u.username }}" required>
+              <label class="form-check-inline">
+                <input type="checkbox" name="active" value="true" {% if u.active %}checked{% endif %} {% if u.is_self %}aria-label="Active status (cannot deactivate self)"{% endif %}>
+                Active
+              </label>
+              <button class="btn btn-secondary btn-sm" type="submit">Save</button>
+            </form>
+          </td>
+          <td>
+            <form method="post" action="/admin/users/{{ u.id }}/password" class="user-inline-form">
+              <input class="form-control form-control-sm" type="password" name="password" minlength="12" placeholder="New password (12+)" aria-label="New password for {{ u.username }}" autocomplete="new-password" required>
+              <button class="btn btn-secondary btn-sm" type="submit">Reset</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

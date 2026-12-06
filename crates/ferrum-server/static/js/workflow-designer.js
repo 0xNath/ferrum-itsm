@@ -50,6 +50,7 @@
     const ctxInput = document.getElementById("wf-ctx-json");
     const simStatus = document.getElementById("wf-sim-status");
     const traceList = document.getElementById("wf-trace-list");
+    const inspector = document.getElementById("wf-node-inspector");
 
     if (!root || !svg || !select) {
       return;
@@ -117,7 +118,6 @@
           maxY = n.y + NODE_H + 40;
         }
       });
-      svg.setAttribute("viewBox", "0 0 " + maxX + " " + maxY);
 
       const visitedOrder = {};
       const takenEdges = {};
@@ -132,8 +132,75 @@
         });
       }
 
-      // Draw edges first
+      function inspectNode(node) {
+        if (!inspector || !wf) {
+          return;
+        }
+        const allNodes = Array.from(svg.querySelectorAll(".wf-node"));
+        allNodes.forEach(function (el) {
+          el.classList.toggle("wf-node-selected", el.getAttribute("data-node-id") === node.id);
+        });
+        inspector.replaceChildren();
+        inspector.classList.remove("muted");
+
+        const titleEl = document.createElement("strong");
+        titleEl.textContent = node.label + " (" + nodeKindType(node) + ")";
+        inspector.appendChild(titleEl);
+
+        const detailEl = document.createElement("div");
+        detailEl.className = "mono muted";
+        detailEl.textContent = "ID: " + node.id + (nodeSubtitle(node) ? " · " + nodeSubtitle(node) : "");
+        inspector.appendChild(detailEl);
+
+        const outgoing = wf.edges.filter(function (edge) {
+          return edge.from === node.id;
+        });
+        if (outgoing.length > 0) {
+          const listEl = document.createElement("ul");
+          listEl.className = "wf-trace-list";
+          outgoing.forEach(function (edge) {
+            const li = document.createElement("li");
+            const targetNode = nodeMap[edge.to];
+            const targetLabel = targetNode ? targetNode.label : edge.to;
+            li.textContent = "→ " + targetLabel + (edge.label ? " [" + edge.label + "]" : "");
+            listEl.appendChild(li);
+          });
+          inspector.appendChild(listEl);
+        }
+      }
+
+      // Draw edges first, collect labels for crisp top-layer rendering
       const edgesLayer = svgEl("g", { class: "wf-edges-layer" });
+      const labelsLayer = svgEl("g", { class: "wf-labels-layer" });
+      const placedLabels = [];
+      const outgoingGroups = {};
+      wf.edges.forEach(function (e) {
+        if (!outgoingGroups[e.from]) {
+          outgoingGroups[e.from] = [];
+        }
+        outgoingGroups[e.from].push(e);
+      });
+
+      function boxesOverlap(a, b) {
+        return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+      }
+
+      function labelCollides(cx, cy, w, h) {
+        const cand = { x: cx - w / 2, y: cy - 10, w: w, h: h };
+        for (let i = 0; i < wf.nodes.length; i += 1) {
+          const n = wf.nodes[i];
+          if (boxesOverlap(cand, { x: n.x - 6, y: n.y - 6, w: NODE_W + 12, h: NODE_H + 12 })) {
+            return true;
+          }
+        }
+        for (let j = 0; j < placedLabels.length; j += 1) {
+          if (boxesOverlap(cand, placedLabels[j])) {
+            return true;
+          }
+        }
+        return false;
+      }
+
       wf.edges.forEach(function (e) {
         const src = nodeMap[e.from];
         const dst = nodeMap[e.to];
@@ -144,8 +211,53 @@
         const y1 = src.y + NODE_H / 2;
         const x2 = dst.x;
         const y2 = dst.y + NODE_H / 2;
-        const mx = (x1 + x2) / 2;
-        const d = "M " + x1 + " " + y1 + " C " + mx + " " + y1 + ", " + mx + " " + y2 + ", " + x2 + " " + y2;
+        let d;
+        let anchorX;
+        let anchorY;
+
+        // Route long horizontal edges cleanly below obstructing intermediate nodes.
+        const bandTop = Math.min(y1, y2) - NODE_H / 2 - 8;
+        const bandBottom = Math.max(y1, y2) + NODE_H / 2 + 8;
+        let maxObsBottom = null;
+        if (x2 - x1 > 160) {
+          wf.nodes.forEach(function (obs) {
+            if (obs.id === src.id || obs.id === dst.id) {
+              return;
+            }
+            if (
+              obs.x + NODE_W > x1 + 8 &&
+              obs.x < x2 - 8 &&
+              obs.y + NODE_H >= bandTop &&
+              obs.y <= bandBottom
+            ) {
+              const bottom = obs.y + NODE_H;
+              if (maxObsBottom === null || bottom > maxObsBottom) {
+                maxObsBottom = bottom;
+              }
+            }
+          });
+        }
+
+        if (maxObsBottom !== null) {
+          const ctrlY = maxObsBottom + 44;
+          const cx1 = x1 + 80;
+          const cx2 = x2 - 80;
+          d = "M " + x1 + " " + y1 + " C " + cx1 + " " + ctrlY + ", " + cx2 + " " + ctrlY + ", " + x2 + " " + y2;
+          anchorX = 0.125 * x1 + 0.375 * cx1 + 0.375 * cx2 + 0.125 * x2;
+          anchorY = 0.125 * y1 + 0.75 * ctrlY + 0.125 * y2;
+          if (ctrlY + 24 > maxY) {
+            maxY = ctrlY + 24;
+          }
+        } else {
+          const mx = (x1 + x2) / 2;
+          d = "M " + x1 + " " + y1 + " C " + mx + " " + y1 + ", " + mx + " " + y2 + ", " + x2 + " " + y2;
+          anchorX = mx;
+          if (x2 > x1 + 60) {
+            anchorX = Math.max(x1 + 36, Math.min(x2 - 36, anchorX));
+          }
+          anchorY = (y1 + y2) / 2;
+        }
+
         const active = Boolean(takenEdges[e.id]);
         const path = svgEl("path", {
           d: d,
@@ -155,18 +267,67 @@
         edgesLayer.appendChild(path);
 
         if (e.label) {
-          const lx = (x1 + x2) / 2;
-          const ly = (y1 + y2) / 2 - 6;
+          const siblings = outgoingGroups[e.from] || [e];
+          const sibIdx = siblings.indexOf(e);
+          const fanOffset =
+            maxObsBottom !== null
+              ? 0
+              : siblings.length > 1
+                ? (sibIdx - (siblings.length - 1) / 2) * 18
+                : -10;
+          let lx = anchorX;
+          let ly = anchorY + fanOffset;
+          const labelW = Math.max(36, e.label.length * 6.4 + 12);
+          const labelH = 15;
+
+          if (labelCollides(lx, ly, labelW, labelH)) {
+            const offsets = [
+              [0, 18], [0, -18], [0, 36], [0, -36],
+              [-18, -18], [18, -18], [-18, 18], [18, 18],
+              [34, 0], [-34, 0], [34, 20], [-34, 20],
+              [0, 54], [0, -54]
+            ];
+            for (let k = 0; k < offsets.length; k += 1) {
+              const tx = lx + offsets[k][0];
+              const ty = ly + offsets[k][1];
+              if (tx - labelW / 2 >= 8 && ty - 10 >= 8 && !labelCollides(tx, ty, labelW, labelH)) {
+                lx = tx;
+                ly = ty;
+                break;
+              }
+            }
+          }
+
+          placedLabels.push({ x: lx - labelW / 2, y: ly - 10, w: labelW, h: labelH });
+          if (ly + 20 > maxY) {
+            maxY = ly + 20;
+          }
+          if (lx + labelW / 2 + 16 > maxX) {
+            maxX = lx + labelW / 2 + 16;
+          }
+
+          const bg = svgEl("rect", {
+            x: lx - labelW / 2,
+            y: ly - 10,
+            width: labelW,
+            height: labelH,
+            rx: 4,
+            ry: 4,
+            class: "wf-edge-label-bg"
+          });
+          labelsLayer.appendChild(bg);
+
           const lbl = svgEl("text", {
             x: lx,
-            y: ly,
+            y: ly + 1,
             class: active ? "wf-edge-label wf-edge-label-active" : "wf-edge-label",
             "text-anchor": "middle"
           });
           lbl.textContent = e.label;
-          edgesLayer.appendChild(lbl);
+          labelsLayer.appendChild(lbl);
         }
       });
+      svg.setAttribute("viewBox", "0 0 " + maxX + " " + maxY);
       svg.appendChild(edgesLayer);
 
       // Draw nodes
@@ -177,7 +338,20 @@
         const subRaw = nodeSubtitle(n);
         const g = svgEl("g", {
           class: "wf-node wf-node-" + kind + (stepNum ? " wf-node-active" : ""),
-          transform: "translate(" + n.x + "," + n.y + ")"
+          transform: "translate(" + n.x + "," + n.y + ")",
+          "data-node-id": n.id,
+          tabindex: "0",
+          role: "button",
+          "aria-label": n.label + (subRaw ? " — " + subRaw : "")
+        });
+        g.addEventListener("click", function () {
+          inspectNode(n);
+        });
+        g.addEventListener("keydown", function (ev) {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            inspectNode(n);
+          }
         });
 
         const nodeTooltip = svgEl("title");
@@ -231,6 +405,7 @@
         nodesLayer.appendChild(g);
       });
       svg.appendChild(nodesLayer);
+      svg.appendChild(labelsLayer);
     }
 
     function renderTraceSummary(trace) {

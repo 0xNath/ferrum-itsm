@@ -16,11 +16,11 @@ use crate::repo::{
     CiItemRecord, CiRelationRecord, CiTypeRecord, CmdbRepo, DbError, DriftFindingRecord,
     EntityRepo, EntityScope, FollowupRecord, FormDefinitionRecord, FreezeWindowRecord,
     KbArticleRecord, KbRepo, KbRevisionRecord, KbSearchFilter, NewAuditEntry, OidcAssignmentInput,
-    OidcUpsertOutcome, OidcUserUpsert, ProjectRecord, QuickView, SSO_PASSWORD_MARKER,
-    SiemLegalHoldRecord, SiemRepo, TERMINAL_STATUSES, TicketRecord, TicketRepo, TicketSearchFilter,
-    UserRecord, UserRepo, VaultRepo, VaultSecretRecord, WorkflowApprovalRecord,
-    WorkflowDefinitionRecord, WorkflowInstanceRecord, WorkflowRepo, parse_permissions_json,
-    sanitize_username, search_tokens, serialize_permissions_json,
+    OidcUpsertOutcome, OidcUserUpsert, ProjectRecord, QuickView, RoleAssignmentRecord,
+    SSO_PASSWORD_MARKER, SiemLegalHoldRecord, SiemRepo, TERMINAL_STATUSES, TicketRecord,
+    TicketRepo, TicketSearchFilter, UserRecord, UserRepo, VaultRepo, VaultSecretRecord,
+    WorkflowApprovalRecord, WorkflowDefinitionRecord, WorkflowInstanceRecord, WorkflowRepo,
+    parse_permissions_json, sanitize_username, search_tokens, serialize_permissions_json,
 };
 
 static SQLITE_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/sqlite");
@@ -154,6 +154,15 @@ impl EntityRepo for SqliteStore {
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter().map(row_to_entity).collect()
+    }
+
+    async fn update_entity_name(&self, id: Uuid, name: &str) -> Result<bool, DbError> {
+        let res = sqlx::query("UPDATE entities SET name = ?1 WHERE id = ?2")
+            .bind(name)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
     }
 }
 
@@ -388,6 +397,34 @@ impl UserRepo for SqliteStore {
         rows.into_iter().map(row_to_user).collect()
     }
 
+    async fn update_user_profile(
+        &self,
+        id: Uuid,
+        display_name: &str,
+        email: &str,
+        active: bool,
+    ) -> Result<bool, DbError> {
+        let res = sqlx::query(
+            "UPDATE users SET display_name = ?1, email = ?2, active = ?3 WHERE id = ?4",
+        )
+        .bind(display_name)
+        .bind(email)
+        .bind(if active { 1i64 } else { 0i64 })
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn update_user_password(&self, id: Uuid, password_hash: &str) -> Result<bool, DbError> {
+        let res = sqlx::query("UPDATE users SET password_hash = ?1 WHERE id = ?2")
+            .bind(password_hash)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn create_role(&self, role: &Role) -> Result<(), DbError> {
         let perms_json = serialize_permissions_json(&role.permissions)?;
         sqlx::query("INSERT INTO roles (id, name, permissions_json) VALUES (?1, ?2, ?3)")
@@ -404,17 +441,22 @@ impl UserRepo for SqliteStore {
             .bind(name)
             .fetch_optional(&self.pool)
             .await?;
-        row.map(|r| {
-            let id = parse_uuid(r.try_get::<String, _>("id")?.as_str())?;
-            let perms =
-                parse_permissions_json(r.try_get::<String, _>("permissions_json")?.as_str())?;
-            Ok(Role {
-                id,
-                name: r.try_get("name")?,
-                permissions: perms,
-            })
-        })
-        .transpose()
+        row.map(row_to_role).transpose()
+    }
+
+    async fn get_role_by_id(&self, id: Uuid) -> Result<Option<Role>, DbError> {
+        let row = sqlx::query("SELECT id, name, permissions_json FROM roles WHERE id = ?1")
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(row_to_role).transpose()
+    }
+
+    async fn list_roles(&self) -> Result<Vec<Role>, DbError> {
+        let rows = sqlx::query("SELECT id, name, permissions_json FROM roles ORDER BY name ASC")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter().map(row_to_role).collect()
     }
 
     async fn assign_role(
@@ -468,6 +510,70 @@ impl UserRepo for SqliteStore {
         }
         Ok(out)
     }
+
+    async fn list_all_role_assignments(&self) -> Result<Vec<RoleAssignmentRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT ra.id, ra.user_id, ra.entity_id, e.path AS entity_path,
+                    ra.role_id, r.name AS role_name, ra.recursive, ra.source
+             FROM role_assignments ra
+             JOIN entities e ON e.id = ra.entity_id
+             JOIN roles r ON r.id = ra.role_id
+             ORDER BY e.path ASC, r.name ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(row_to_role_assignment_record)
+            .collect()
+    }
+
+    async fn get_role_assignment(&self, id: Uuid) -> Result<Option<RoleAssignmentRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT ra.id, ra.user_id, ra.entity_id, e.path AS entity_path,
+                    ra.role_id, r.name AS role_name, ra.recursive, ra.source
+             FROM role_assignments ra
+             JOIN entities e ON e.id = ra.entity_id
+             JOIN roles r ON r.id = ra.role_id
+             WHERE ra.id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_role_assignment_record).transpose()
+    }
+
+    async fn delete_role_assignment(&self, id: Uuid) -> Result<bool, DbError> {
+        let res = sqlx::query("DELETE FROM role_assignments WHERE id = ?1")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+}
+
+fn row_to_role(r: sqlx::sqlite::SqliteRow) -> Result<Role, DbError> {
+    let id = parse_uuid(r.try_get::<String, _>("id")?.as_str())?;
+    let perms = parse_permissions_json(r.try_get::<String, _>("permissions_json")?.as_str())?;
+    Ok(Role {
+        id,
+        name: r.try_get("name")?,
+        permissions: perms,
+    })
+}
+
+fn row_to_role_assignment_record(
+    r: sqlx::sqlite::SqliteRow,
+) -> Result<RoleAssignmentRecord, DbError> {
+    Ok(RoleAssignmentRecord {
+        id: parse_uuid(r.try_get::<String, _>("id")?.as_str())?,
+        user_id: parse_uuid(r.try_get::<String, _>("user_id")?.as_str())?,
+        entity_id: parse_uuid(r.try_get::<String, _>("entity_id")?.as_str())?,
+        entity_path: r.try_get("entity_path")?,
+        role_id: parse_uuid(r.try_get::<String, _>("role_id")?.as_str())?,
+        role_name: r.try_get("role_name")?,
+        recursive: r.try_get::<i64, _>("recursive")? != 0,
+        source: r.try_get("source")?,
+    })
 }
 
 fn row_to_user(row: sqlx::sqlite::SqliteRow) -> Result<UserRecord, DbError> {
@@ -627,20 +733,32 @@ impl TicketRepo for SqliteStore {
     async fn update_ticket(&self, ticket: &TicketRecord) -> Result<(), DbError> {
         let res = sqlx::query(
             "UPDATE tickets SET
-                status = ?2,
-                priority = ?3,
-                assignee_id = ?4,
-                ttr_due_at = ?5,
-                pending_started_at = ?6,
-                pending_total_secs = ?7,
-                updated_at = ?8,
-                resolved_at = ?9
+                kind = ?2,
+                status = ?3,
+                priority = ?4,
+                impact = ?5,
+                urgency = ?6,
+                title = ?7,
+                description = ?8,
+                assignee_id = ?9,
+                tto_due_at = ?10,
+                ttr_due_at = ?11,
+                pending_started_at = ?12,
+                pending_total_secs = ?13,
+                updated_at = ?14,
+                resolved_at = ?15
              WHERE id = ?1",
         )
         .bind(ticket.id.to_string())
+        .bind(&ticket.kind)
         .bind(&ticket.status)
         .bind(&ticket.priority)
+        .bind(&ticket.impact)
+        .bind(&ticket.urgency)
+        .bind(&ticket.title)
+        .bind(&ticket.description)
         .bind(ticket.assignee_id.map(|u| u.to_string()))
+        .bind(ticket.tto_due_at.to_rfc3339())
         .bind(ticket.ttr_due_at.to_rfc3339())
         .bind(ticket.pending_started_at.map(|d| d.to_rfc3339()))
         .bind(ticket.pending_total_secs)
@@ -1034,6 +1152,17 @@ impl CmdbRepo for SqliteStore {
         Ok(())
     }
 
+    async fn get_ci_relation(&self, id: Uuid) -> Result<Option<CiRelationRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, source_ci_id, target_ci_id, relation_kind, created_at
+             FROM ci_relations WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_ci_relation).transpose()
+    }
+
     async fn list_ci_relations(&self) -> Result<Vec<CiRelationRecord>, DbError> {
         let rows = sqlx::query(
             "SELECT id, source_ci_id, target_ci_id, relation_kind, created_at
@@ -1042,6 +1171,14 @@ impl CmdbRepo for SqliteStore {
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter().map(row_to_ci_relation).collect()
+    }
+
+    async fn delete_ci_relation(&self, id: Uuid) -> Result<bool, DbError> {
+        let res = sqlx::query("DELETE FROM ci_relations WHERE id = ?1")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
     }
 
     async fn link_ticket_ci(
@@ -1061,6 +1198,15 @@ impl CmdbRepo for SqliteStore {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    async fn unlink_ticket_ci(&self, ticket_id: Uuid, ci_id: Uuid) -> Result<bool, DbError> {
+        let res = sqlx::query("DELETE FROM ticket_cis WHERE ticket_id = ?1 AND ci_id = ?2")
+            .bind(ticket_id.to_string())
+            .bind(ci_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
     }
 
     async fn list_cis_for_ticket(&self, ticket_id: Uuid) -> Result<Vec<CiItemRecord>, DbError> {
@@ -1573,6 +1719,17 @@ impl WorkflowRepo for SqliteStore {
         Ok(())
     }
 
+    async fn get_freeze_window(&self, id: Uuid) -> Result<Option<FreezeWindowRecord>, DbError> {
+        let row = sqlx::query(
+            "SELECT id, entity_id, entity_path, name, reason, starts_at, ends_at, enforcement, created_at
+             FROM freeze_windows WHERE id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(row_to_freeze_window).transpose()
+    }
+
     async fn list_freeze_windows(&self) -> Result<Vec<FreezeWindowRecord>, DbError> {
         let rows = sqlx::query(
             "SELECT id, entity_id, entity_path, name, reason, starts_at, ends_at, enforcement, created_at
@@ -1581,6 +1738,14 @@ impl WorkflowRepo for SqliteStore {
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter().map(row_to_freeze_window).collect()
+    }
+
+    async fn delete_freeze_window(&self, id: Uuid) -> Result<bool, DbError> {
+        let res = sqlx::query("DELETE FROM freeze_windows WHERE id = ?1")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
     }
 
     async fn create_project(&self, proj: &ProjectRecord) -> Result<(), DbError> {

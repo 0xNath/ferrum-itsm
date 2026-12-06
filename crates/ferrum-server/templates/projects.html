@@ -39,13 +39,15 @@
           <td class="mono">{{ p.budget_fmt }}</td>
           <td>
             {% if p.has_workflow %}
-            <span class="badge sla-ok">Gate Linked</span>
+            <a class="badge sla-ok" href="/workflows#approvals">Gate Linked &rarr;</a>
             {% else %}
             <span class="badge badge-low">Not Started</span>
             {% endif %}
           </td>
           <td>
-            {% if p.can_advance %}
+            {% if p.has_pending_gate %}
+            <button class="btn btn-secondary btn-sm" type="button" disabled title="Approval gate already pending">Gate Pending</button>
+            {% else if p.can_advance %}
             <form method="post" action="/projects/{{ p.id }}/advance">
               <button class="btn btn-primary btn-sm" type="submit">Request Next Gate</button>
             </form>
@@ -73,12 +75,13 @@
           <th>Period</th>
           <th>Enforcement</th>
           <th>Status</th>
+          <th>Manage</th>
         </tr>
       </thead>
       <tbody>
         {% if freezes.is_empty() %}
         <tr>
-          <td colspan="5" class="muted">No freeze windows defined.</td>
+          <td colspan="6" class="muted">No freeze windows defined.</td>
         </tr>
         {% else %}
         {% for fw in freezes %}
@@ -91,10 +94,19 @@
           <td class="mono">{{ fw.window }}</td>
           <td><span class="badge sla-breached">{{ fw.enforcement }}</span></td>
           <td>
-            {% if fw.active %}
+            {% if fw.status == "ACTIVE" %}
             <span class="badge sla-breached">ACTIVE</span>
             {% else %}
-            <span class="badge badge-low">Scheduled</span>
+            <span class="badge badge-low">{{ fw.status }}</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if fw.can_manage %}
+            <form method="post" action="/freeze-windows/{{ fw.id }}/cancel">
+              <button class="btn btn-secondary btn-sm" type="submit">Cancel</button>
+            </form>
+            {% else %}
+            <span class="muted">Read-only</span>
             {% endif %}
           </td>
         </tr>
@@ -155,7 +167,17 @@
       </div>
       <div class="grid-2">
         <div class="form-group">
-          <label class="form-label" for="fw_hours">Duration (hours)</label>
+          <label class="form-label" for="fw_starts">Start UTC (optional)</label>
+          <input class="form-control" id="fw_starts" name="starts_at" type="datetime-local">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="fw_ends">End UTC (optional)</label>
+          <input class="form-control" id="fw_ends" name="ends_at" type="datetime-local">
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label class="form-label" for="fw_hours">Fallback Duration (hours)</label>
           <input class="form-control" id="fw_hours" name="duration_hours" type="number" value="48">
         </div>
         <div class="form-group">
