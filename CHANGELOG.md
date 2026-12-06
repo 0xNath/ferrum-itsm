@@ -5,6 +5,28 @@ Versioning follows Semantic Versioning (`0.x.y` during initial development; `1.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-06
+
+### Added
+- **First-Class Entity Management Console & API (`/admin/entities`, `/api/v1/entities`)**: Hierarchical entity creation, inline display-name editing, `EntityAdmin` boundary enforcement, and SHA-256 audit logging ([docs/specs/entity-management.md](docs/specs/entity-management.md)).
+- **IAM Users & Roles Consoles (`/admin/users`, `/admin/roles`, `/api/v1/users*`, `/api/v1/roles*`)**: Full entity-scoped user provisioning, profile/active toggles, password resets, and role grant/revoke workflows with anti-privilege-escalation and self-lockout/self-deactivation guards (`Current session` UI indicator).
+- **Ticket Triage Workbench & Full Metadata Editing**: Above-the-fold queue with `<dialog>` ticket creation, `.ticket-link` full-cell targets, 2-column `.ticket-workbench`, `Assign to me` / `Unassign`, `PATCH /api/v1/tickets/{id}` + SSR details editor (`Kind`, `Impact`, `Urgency`, `Title`, `Description`), and CMDB CI unlinking (`DELETE /api/v1/tickets/{id}/cis/{ci_id}`).
+- **Operational Write Consoles & Topology Visualizations**:
+  - CMDB text/entity filters, `+ New Configuration Item`, CI edit + relation management, and interactive 3-column SVG `#cmdb-dep-graph` dependency topology with outward downstream impact edges.
+  - Workflows DAG curve rerouting around obstructing nodes, collision-free edge labels, clickable `#wf-node-inspector`, and visible inline approval rationale inputs.
+  - Projects `datetime-local` freeze scheduling, freeze cancellation (`POST /freeze-windows/{id}/cancel`, `DELETE /api/v1/freeze-windows/{id}`), `Gate Linked ->` deep links, and disabled `Gate Pending` button guard.
+  - AI FinOps per-entity governance policy write console (`PUT /api/v1/ai/policies`), SIEM custom legal hold reason input, and Audit Trail overhaul (`seq DESC` newest-first ordering, `Timestamp`/`Actor` columns, ACL-scoped filters, 50/page pagination, and SHA-256 hash copy).
+- **Employee Portal & Sovereign AI Polish**: Create-time multipart portal attachments with pre-create `SecretGuard` scanning, 4-step `.status-stepper`, human-readable Service Catalog ticket descriptions, pure-DOM Markdown KB renderer + `#kb-reader-dialog`, context-grounded non-leaking local AI Copilot (`Draft Reply` strictly excluding `- [PRIVATE]` notes), and Rust MSRV `1.89` with updated `Containerfile` / `deploy/compose.yml`.
+
+### Changed
+- **Strictly RBAC-Scoped Grouped Navigation**: Grouped technician/admin menus into `Console`, `Service Desk`, `Ops & Changes`, `Security & AI`, and `Administration` gated per capability via `NavCaps` across both top menus and `#shortcuts-dialog`, keeping employee portals free of internal paths/slugs and technician controls.
+- **Accessible Light/Dark High-Contrast Tokens**: Switched priority/severity badges, `.btn-copy` scrollbar offset, and inline table layouts for clear readability across `1280x800` desktop and `390x844` mobile viewports.
+
+### Fixed
+- **Quick-Search `/` Keystroke Leak & Modal Isolation**: Suppressed stray literal `'/'` characters in `#quick-search-input` and raised `.hidden { display: none !important; }` specificity so `.shortcut-row.hidden` stays concealed.
+- **Vault Optional Fields & Masking**: Fixed HTTP `422` errors when optional `rotation_days` or `ttl_hours` fields are blank and masked the secret payload input by default with a CSP-safe `Show`/`Hide` toggle.
+- **SIEM Export & RAG Filtering**: Added `Content-Disposition: attachment` on `/api/v1/siem/export` and stopped deterministic local AI ticket note parsing before appended RAG citation sections.
+
 ## [0.7.1] - 2026-12-06
 
 ### Fixed

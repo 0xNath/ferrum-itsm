@@ -60,6 +60,9 @@ fi
 %config(noreplace) %attr(0640,root,root) %{_sysconfdir}/ferrum-itsm/config.toml
 
 %changelog
+* Sun Dec 06 2026 Ferrum ITSM Maintainers <maintainers@ferrum-itsm.local> - 0.8.0-1
+- Release 0.8.0: first-class Entity Management and IAM Users/Roles consoles, Waves 1-4 UX/UI overhaul (2-column ticket workbench, grouped RBAC-scoped navbar, create-time portal attachments, pure-DOM Markdown KB reader, CMDB dependency topology, CAB DAG collision avoidance, readable Service Catalog tickets, and Audit Trail overhaul).
+
 * Sun Dec 06 2026 Ferrum ITSM Maintainers <maintainers@ferrum-itsm.local> - 0.7.1-1
 - Fix Referrer-Policy header (same-origin) so browser HTML form POSTs send Origin instead of null; mark workspace crates publish = false for cargo-deny.
 
