@@ -54,6 +54,9 @@ where
             .await?
             .ok_or_else(|| KbError::NotFound(format!("entity {}", input.entity_id)))?;
         ctx.require(Permission::KbWrite, &entity.path)?;
+        if input.visibility == KbVisibility::Internal {
+            ctx.require(Permission::KbReadInternal, &entity.path)?;
+        }
 
         let title = input.title.trim().to_string();
         let body_md = input.body_md.trim().to_string();
@@ -146,6 +149,9 @@ where
         let entity_path = EntityPath::parse(&rec.entity_path)
             .map_err(|e| KbError::InvalidInput(e.to_string()))?;
         ctx.require(Permission::KbWrite, &entity_path)?;
+        if rec.visibility == "Internal" || input.visibility == Some(KbVisibility::Internal) {
+            ctx.require(Permission::KbReadInternal, &entity_path)?;
+        }
 
         if let Some(title) = input.title {
             let trimmed = title.trim().to_string();
@@ -252,9 +258,13 @@ where
         article_id: Uuid,
     ) -> Result<Vec<KbRevision>, KbError> {
         // Enforce entity + visibility ACL on parent article first!
-        let _ = self.get_article(ctx, article_id).await?;
+        let article = self.get_article(ctx, article_id).await?;
+        let can_read_internal = ctx.can(Permission::KbReadInternal, &article.entity_path);
         let rows = self.repo.list_kb_revisions(article_id).await?;
-        rows.into_iter().map(record_to_revision).collect()
+        rows.into_iter()
+            .filter(|r| r.visibility != "Internal" || can_read_internal)
+            .map(record_to_revision)
+            .collect()
     }
 
     /// Native FTS self-service deflection matcher, strictly pre-filtered by `AuthorizedContext`.
@@ -598,5 +608,242 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(tech_deflections.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn writer_without_read_internal_cannot_read_back_or_declassify_internal_article() {
+        let db = Arc::new(Database::connect("sqlite::memory:", 1).await.unwrap());
+        let now = Utc::now();
+        let root = Entity {
+            id: Uuid::new_v4(),
+            parent_id: None,
+            slug: "root".into(),
+            name: "Root".into(),
+            path: EntityPath::root(),
+            created_at: now,
+        };
+        db.create_entity(&root).await.unwrap();
+
+        let internal_writer = UserRecord {
+            id: Uuid::new_v4(),
+            username: "kb-internal-writer".into(),
+            display_name: "Internal Writer".into(),
+            email: "int@kb.local".into(),
+            password_hash: "x".into(),
+            active: true,
+            created_at: now,
+        };
+        let public_writer = UserRecord {
+            id: Uuid::new_v4(),
+            username: "kb-public-writer".into(),
+            display_name: "Public Writer".into(),
+            email: "pub@kb.local".into(),
+            password_hash: "x".into(),
+            active: true,
+            created_at: now,
+        };
+        db.create_user(&internal_writer).await.unwrap();
+        db.create_user(&public_writer).await.unwrap();
+
+        let int_ctx = AuthorizedContext::new(
+            internal_writer.id,
+            "kb-internal-writer",
+            "Internal Writer",
+            vec![RoleAssignment {
+                user_id: internal_writer.id,
+                entity_id: root.id,
+                entity_path: root.path.clone(),
+                recursive: true,
+                role_id: Uuid::new_v4(),
+                permissions: BTreeSet::from([
+                    Permission::KbRead,
+                    Permission::KbWrite,
+                    Permission::KbReadInternal,
+                ]),
+            }],
+        );
+        let pub_writer_ctx = AuthorizedContext::new(
+            public_writer.id,
+            "kb-public-writer",
+            "Public Writer",
+            vec![RoleAssignment {
+                user_id: public_writer.id,
+                entity_id: root.id,
+                entity_path: root.path.clone(),
+                recursive: true,
+                role_id: Uuid::new_v4(),
+                permissions: BTreeSet::from([Permission::KbRead, Permission::KbWrite]),
+            }],
+        );
+
+        let svc = KbService::new(db);
+        let internal_art = svc
+            .create_article(
+                &int_ctx,
+                CreateKbArticleInput {
+                    entity_id: root.id,
+                    slug: "secret-runbook".into(),
+                    title: "Secret BGP Runbook".into(),
+                    body_md: "Internal-only core router steps.".into(),
+                    tags: vec!["bgp".into()],
+                    visibility: KbVisibility::Internal,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Public-only writer CANNOT create an Internal article
+        assert!(matches!(
+            svc.create_article(
+                &pub_writer_ctx,
+                CreateKbArticleInput {
+                    entity_id: root.id,
+                    slug: "attempt-internal".into(),
+                    title: "Attempt Internal".into(),
+                    body_md: "Body".into(),
+                    tags: vec![],
+                    visibility: KbVisibility::Internal,
+                },
+            )
+            .await,
+            Err(KbError::Authz(_))
+        ));
+
+        // Public-only writer CANNOT update an Internal article with an empty patch (read-back oracle)
+        assert!(matches!(
+            svc.update_article(
+                &pub_writer_ctx,
+                internal_art.id,
+                UpdateKbArticleInput {
+                    title: None,
+                    body_md: None,
+                    tags: None,
+                    visibility: None,
+                },
+            )
+            .await,
+            Err(KbError::Authz(_))
+        ));
+
+        // Public-only writer CANNOT declassify an Internal article to Public
+        assert!(matches!(
+            svc.update_article(
+                &pub_writer_ctx,
+                internal_art.id,
+                UpdateKbArticleInput {
+                    title: None,
+                    body_md: None,
+                    tags: None,
+                    visibility: Some(KbVisibility::Public),
+                },
+            )
+            .await,
+            Err(KbError::Authz(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn list_revisions_hides_former_internal_revisions_from_public_only_readers() {
+        let db = Arc::new(Database::connect("sqlite::memory:", 1).await.unwrap());
+        let now = Utc::now();
+        let root = Entity {
+            id: Uuid::new_v4(),
+            parent_id: None,
+            slug: "root".into(),
+            name: "Root".into(),
+            path: EntityPath::root(),
+            created_at: now,
+        };
+        db.create_entity(&root).await.unwrap();
+
+        let author = UserRecord {
+            id: Uuid::new_v4(),
+            username: "kb-author".into(),
+            display_name: "KB Author".into(),
+            email: "author@kb.local".into(),
+            password_hash: "x".into(),
+            active: true,
+            created_at: now,
+        };
+        let reader = UserRecord {
+            id: Uuid::new_v4(),
+            username: "kb-reader".into(),
+            display_name: "KB Reader".into(),
+            email: "reader@kb.local".into(),
+            password_hash: "x".into(),
+            active: true,
+            created_at: now,
+        };
+        db.create_user(&author).await.unwrap();
+        db.create_user(&reader).await.unwrap();
+
+        let author_ctx = AuthorizedContext::new(
+            author.id,
+            "kb-author",
+            "KB Author",
+            vec![RoleAssignment {
+                user_id: author.id,
+                entity_id: root.id,
+                entity_path: root.path.clone(),
+                recursive: true,
+                role_id: Uuid::new_v4(),
+                permissions: BTreeSet::from([
+                    Permission::KbRead,
+                    Permission::KbWrite,
+                    Permission::KbReadInternal,
+                ]),
+            }],
+        );
+        let reader_ctx = AuthorizedContext::new(
+            reader.id,
+            "kb-reader",
+            "KB Reader",
+            vec![RoleAssignment {
+                user_id: reader.id,
+                entity_id: root.id,
+                entity_path: root.path.clone(),
+                recursive: true,
+                role_id: Uuid::new_v4(),
+                permissions: BTreeSet::from([Permission::KbRead]),
+            }],
+        );
+
+        let svc = KbService::new(db);
+        let art = svc
+            .create_article(
+                &author_ctx,
+                CreateKbArticleInput {
+                    entity_id: root.id,
+                    slug: "sanitized-guide".into(),
+                    title: "VPN Guide".into(),
+                    body_md: "INTERNAL DRAFT DO NOT PUBLISH: internal-bastion.corp".into(),
+                    tags: vec![],
+                    visibility: KbVisibility::Internal,
+                },
+            )
+            .await
+            .unwrap();
+
+        svc.update_article(
+            &author_ctx,
+            art.id,
+            UpdateKbArticleInput {
+                title: None,
+                body_md: Some("Sanitized public VPN guide.".into()),
+                tags: None,
+                visibility: Some(KbVisibility::Public),
+            },
+        )
+        .await
+        .unwrap();
+
+        let reader_revs = svc.list_revisions(&reader_ctx, art.id).await.unwrap();
+        assert_eq!(reader_revs.len(), 1);
+        assert_eq!(reader_revs[0].version, 2);
+        assert_eq!(reader_revs[0].visibility, KbVisibility::Public);
+        assert!(!reader_revs[0].body_md.contains("INTERNAL DRAFT"));
+
+        let author_revs = svc.list_revisions(&author_ctx, art.id).await.unwrap();
+        assert_eq!(author_revs.len(), 2);
     }
 }

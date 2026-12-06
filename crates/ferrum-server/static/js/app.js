@@ -245,6 +245,20 @@
     });
   }
 
+  // ---- Progressive confirmation dialog on destructive/one-time POST forms ----
+  function initConfirmForms() {
+    document.addEventListener("submit", function (ev) {
+      const form = ev.target;
+      if (!form || form.tagName !== "FORM") {
+        return;
+      }
+      const msg = form.getAttribute("data-confirm");
+      if (msg && !window.confirm(msg)) {
+        ev.preventDefault();
+      }
+    });
+  }
+
   // ---- Double-submit protection on POST forms ----
   function initDoubleSubmitGuard() {
     function resetForm(form) {
@@ -257,6 +271,9 @@
     }
 
     document.addEventListener("submit", function (ev) {
+      if (ev.defaultPrevented) {
+        return;
+      }
       const form = ev.target;
       if (!form || form.tagName !== "FORM") {
         return;
@@ -867,6 +884,7 @@
   initTheme();
   initNav();
   initShortcuts();
+  initConfirmForms();
   initDoubleSubmitGuard();
   initCodeCopy();
   const consoleSearch = initConsoleSearch();

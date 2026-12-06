@@ -71,7 +71,9 @@
             <label class="form-label" for="kb-edit-visibility-{{ art.id }}">Visibility</label>
             <select class="form-control" id="kb-edit-visibility-{{ art.id }}" name="visibility">
               <option value="Public" {% if !art.is_internal %}selected{% endif %}>Public (Self-Service + SecretGuard Block)</option>
+              {% if can_read_internal %}
               <option value="Internal" {% if art.is_internal %}selected{% endif %}>Internal (Technicians Only)</option>
+              {% endif %}
             </select>
           </div>
           <div class="form-group">

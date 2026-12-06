@@ -58,6 +58,13 @@ pub struct TicketSearchRequest {
     pub limit: Option<i64>,
 }
 
+/// Maximum ticket title length in Unicode scalar values.
+pub const MAX_TICKET_TITLE_CHARS: usize = 300;
+/// Maximum ticket description size in bytes (128 KiB).
+pub const MAX_TICKET_DESCRIPTION_BYTES: usize = 128 * 1024;
+/// Maximum followup body size in bytes (64 KiB).
+pub const MAX_FOLLOWUP_BODY_BYTES: usize = 64 * 1024;
+
 #[derive(Clone)]
 pub struct TicketService<R, B> {
     repo: Arc<R>,
@@ -87,8 +94,20 @@ where
         ctx: &AuthorizedContext,
         input: CreateTicketInput,
     ) -> Result<Ticket, TicketError> {
-        if input.title.trim().is_empty() {
+        let trimmed_title = input.title.trim();
+        if trimmed_title.is_empty() {
             return Err(TicketError::Validation("title must not be empty".into()));
+        }
+        if trimmed_title.chars().count() > MAX_TICKET_TITLE_CHARS {
+            return Err(TicketError::Validation(format!(
+                "title exceeds maximum {MAX_TICKET_TITLE_CHARS} characters"
+            )));
+        }
+        let trimmed_desc = input.description.trim();
+        if trimmed_desc.len() > MAX_TICKET_DESCRIPTION_BYTES {
+            return Err(TicketError::Validation(format!(
+                "description exceeds maximum {MAX_TICKET_DESCRIPTION_BYTES} bytes"
+            )));
         }
         let entity = self
             .repo
@@ -111,8 +130,8 @@ where
             priority,
             impact: input.impact,
             urgency: input.urgency,
-            title: input.title.trim().to_string(),
-            description: input.description.trim().to_string(),
+            title: trimmed_title.to_string(),
+            description: trimmed_desc.to_string(),
             requester_id: ctx.user_id,
             assignee_id: None,
             tto_due_at,
@@ -367,10 +386,16 @@ where
         body: String,
         is_private: bool,
     ) -> Result<Followup, TicketError> {
-        if body.trim().is_empty() {
+        let trimmed_body = body.trim();
+        if trimmed_body.is_empty() {
             return Err(TicketError::Validation(
                 "followup body must not be empty".into(),
             ));
+        }
+        if trimmed_body.len() > MAX_FOLLOWUP_BODY_BYTES {
+            return Err(TicketError::Validation(format!(
+                "followup body exceeds maximum {MAX_FOLLOWUP_BODY_BYTES} bytes"
+            )));
         }
         let ticket = self.get_ticket(ctx, ticket_id).await?;
         ctx.require(Permission::TicketWrite, &ticket.entity_path)?;
@@ -384,7 +409,7 @@ where
             ticket_id: ticket.id,
             author_id: ctx.user_id,
             author_name: ctx.display_name.clone(),
-            body: body.trim().to_string(),
+            body: trimmed_body.to_string(),
             is_private,
             created_at: now,
         };
@@ -727,5 +752,97 @@ mod tests {
             .await
             .unwrap();
         assert!(svc.search(&tech_fr, risk).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_ticket_and_followup_enforce_size_bounds() {
+        let db = Arc::new(Database::connect("sqlite::memory:", 1).await.unwrap());
+        let bus = Arc::new(InMemoryBus::new(32));
+        let now = Utc::now();
+        let root = Entity {
+            id: Uuid::new_v4(),
+            parent_id: None,
+            slug: "root".into(),
+            name: "Root".into(),
+            path: EntityPath::root(),
+            created_at: now,
+        };
+        db.create_entity(&root).await.unwrap();
+        let user = UserRecord {
+            id: Uuid::new_v4(),
+            username: "bounds-tester".into(),
+            display_name: "Bounds Tester".into(),
+            email: "bounds@test.local".into(),
+            password_hash: "x".into(),
+            active: true,
+            created_at: now,
+        };
+        db.create_user(&user).await.unwrap();
+        let ctx = ctx_for(
+            user.id,
+            "bounds-tester",
+            &root,
+            true,
+            BTreeSet::from([Permission::TicketRead, Permission::TicketWrite]),
+        );
+        let svc = TicketService::new(db, bus, SlaPolicy::default());
+
+        let title_err = svc
+            .create_ticket(
+                &ctx,
+                CreateTicketInput {
+                    entity_id: root.id,
+                    kind: TicketKind::Incident,
+                    impact: Impact::Low,
+                    urgency: Urgency::Low,
+                    title: "a".repeat(MAX_TICKET_TITLE_CHARS + 1),
+                    description: "ok".into(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(title_err, TicketError::Validation(_)));
+
+        let desc_err = svc
+            .create_ticket(
+                &ctx,
+                CreateTicketInput {
+                    entity_id: root.id,
+                    kind: TicketKind::Incident,
+                    impact: Impact::Low,
+                    urgency: Urgency::Low,
+                    title: "Valid title".into(),
+                    description: "b".repeat(MAX_TICKET_DESCRIPTION_BYTES + 1),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(desc_err, TicketError::Validation(_)));
+
+        let ticket = svc
+            .create_ticket(
+                &ctx,
+                CreateTicketInput {
+                    entity_id: root.id,
+                    kind: TicketKind::Incident,
+                    impact: Impact::Low,
+                    urgency: Urgency::Low,
+                    title: "Valid title".into(),
+                    description: "Valid description".into(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let followup_err = svc
+            .add_followup(
+                &ctx,
+                ticket.id,
+                "c".repeat(MAX_FOLLOWUP_BODY_BYTES + 1),
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(followup_err, TicketError::Validation(_)));
     }
 }

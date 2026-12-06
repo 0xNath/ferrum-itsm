@@ -64,7 +64,7 @@
     </div>
     <div class="field field-full">
       <label for="vault-plaintext">Secret Payload (never logged, never in URLs)</label>
-      <textarea id="vault-plaintext" name="plaintext" rows="3" required placeholder="Paste ephemeral credential or break-glass token"></textarea>
+      <textarea id="vault-plaintext" name="plaintext" rows="3" required autocomplete="off" spellcheck="false" placeholder="Paste ephemeral credential or break-glass token"></textarea>
     </div>
     <div class="field field-full">
       <label class="checkbox-inline">
@@ -125,7 +125,7 @@
               </form>
               {% endif %}
               {% if s.can_reveal %}
-              <form method="post" action="/vault/{{ s.id }}/reveal">
+              <form method="post" action="/vault/{{ s.id }}/reveal" data-confirm="Reveal and permanently burn this secret? It can only be read once.">
                 <button class="btn btn-primary btn-sm" type="submit">Reveal &amp; Burn</button>
               </form>
               {% endif %}

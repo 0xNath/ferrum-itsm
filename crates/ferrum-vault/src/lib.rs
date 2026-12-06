@@ -27,6 +27,9 @@ use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+/// Maximum accepted plaintext secret payload size (64 KiB).
+pub const MAX_SECRET_PLAINTEXT_BYTES: usize = 64 * 1024;
+
 fn require_anywhere(ctx: &AuthorizedContext, permission: Permission) -> Result<(), VaultError> {
     if ctx.can_anywhere(permission) {
         Ok(())
@@ -241,6 +244,11 @@ where
             return Err(VaultError::Validation(
                 "secret plaintext must not be empty".into(),
             ));
+        }
+        if input.plaintext.len() > MAX_SECRET_PLAINTEXT_BYTES {
+            return Err(VaultError::Validation(format!(
+                "secret plaintext exceeds maximum {MAX_SECRET_PLAINTEXT_BYTES} bytes"
+            )));
         }
 
         let entity = self
@@ -474,17 +482,18 @@ where
             return Err(VaultError::AlreadyBurned);
         };
 
-        let pt_bytes = crypto::open_secret(
+        let mut pt_bytes = crypto::open_secret(
             &self.master_key,
             rec.id,
             &rec.entity_path,
             &ciphertext,
             &nonce,
         )?;
-        let plaintext = Zeroizing::new(
-            String::from_utf8(pt_bytes.to_vec())
-                .map_err(|e| VaultError::Crypto(format!("invalid UTF-8 plaintext: {e}")))?,
-        );
+        let raw_bytes = std::mem::take(&mut *pt_bytes);
+        let plaintext = Zeroizing::new(String::from_utf8(raw_bytes).map_err(|e| {
+            let _wiped = Zeroizing::new(e.into_bytes());
+            VaultError::Crypto("invalid UTF-8 plaintext".into())
+        })?);
 
         // Zero-plaintext audit entry
         self.repo
@@ -718,5 +727,30 @@ mod tests {
         // Tampered ciphertext fails
         ct[0] ^= 0xff;
         assert!(crypto::open_secret(master, id, "/root/corp/fr/", &ct, &nonce).is_err());
+    }
+
+    #[tokio::test]
+    async fn create_secret_rejects_oversized_plaintext() {
+        let (_db, svc, alice, _bob) = setup().await;
+        let err = svc
+            .create_secret(
+                &alice,
+                CreateSecretInput {
+                    entity_path: "/root/".into(),
+                    label: "Too Big".into(),
+                    plaintext: "A".repeat(MAX_SECRET_PLAINTEXT_BYTES + 1),
+                    linked_ticket_id: None,
+                    linked_ci_id: None,
+                    require_second_approver: false,
+                    ttl_secs: Some(600),
+                    rotation_due_at: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, VaultError::Validation(ref msg) if msg.contains("exceeds maximum")),
+            "expected VaultError::Validation for oversized plaintext, got {err:?}"
+        );
     }
 }

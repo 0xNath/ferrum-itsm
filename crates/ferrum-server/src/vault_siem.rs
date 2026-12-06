@@ -495,7 +495,10 @@ pub async fn vault_create_form(
         plaintext: form.plaintext,
         linked_ticket_id: None,
         linked_ci_id: None,
-        require_second_approver: form.require_second_approver.is_some(),
+        require_second_approver: matches!(
+            form.require_second_approver.as_deref(),
+            Some("true" | "on" | "1")
+        ),
         ttl_secs: Some(ttl_secs),
         rotation_due_at,
     };

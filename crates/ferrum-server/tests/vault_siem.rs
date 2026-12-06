@@ -277,3 +277,50 @@ async fn vault_breakglass_burn_after_reading_and_siem_export_e2e() {
         assert!(csp.contains("style-src 'self'"));
     }
 }
+
+#[tokio::test]
+async fn vault_form_parses_require_second_approver_false_explicitly() {
+    let (app, _state) = setup_app(true, true).await;
+    let admin_cookie = login_cookie(&app, "admin", "Admin1234!").await;
+
+    let form_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/vault")
+                .header(header::COOKIE, &admin_cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "entity_path=%2Froot%2F&label=SingleCustodyFormTest&plaintext=topsecret123&require_second_approver=false&ttl_hours=2",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(form_resp.status(), StatusCode::SEE_OTHER);
+
+    let list_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/vault/secrets")
+                .header(header::COOKIE, &admin_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let secrets: Vec<Value> = serde_json::from_slice(
+        &axum::body::to_bytes(list_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let created = secrets
+        .iter()
+        .find(|s| s["label"] == "SingleCustodyFormTest")
+        .expect("secret created from /vault form");
+    assert_eq!(created["require_second_approver"], false);
+    assert_eq!(created["status"], "Active");
+}
