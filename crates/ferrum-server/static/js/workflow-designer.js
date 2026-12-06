@@ -71,9 +71,12 @@
 
     function renderDag(wf, trace) {
       svg.replaceChildren();
+      svg.setAttribute("role", "img");
       if (!wf) {
+        svg.setAttribute("aria-label", "Workflow DAG Canvas");
         return;
       }
+      svg.setAttribute("aria-label", wf.name + " workflow diagram (" + wf.nodes.length + " nodes)");
 
       const defs = svgEl("defs");
       const markerDefault = svgEl("marker", {
@@ -171,10 +174,15 @@
       wf.nodes.forEach(function (n) {
         const kind = nodeKindType(n).toLowerCase();
         const stepNum = visitedOrder[n.id];
+        const subRaw = nodeSubtitle(n);
         const g = svgEl("g", {
           class: "wf-node wf-node-" + kind + (stepNum ? " wf-node-active" : ""),
           transform: "translate(" + n.x + "," + n.y + ")"
         });
+
+        const nodeTooltip = svgEl("title");
+        nodeTooltip.textContent = subRaw ? n.label + " \u2014 " + subRaw : n.label;
+        g.appendChild(nodeTooltip);
 
         const rect = svgEl("rect", {
           width: NODE_W,
@@ -199,7 +207,6 @@
           y: 40,
           class: "wf-node-sub"
         });
-        const subRaw = nodeSubtitle(n);
         sub.textContent = subRaw.length > 23 ? subRaw.slice(0, 22) + "…" : subRaw;
         g.appendChild(sub);
 
@@ -256,7 +263,11 @@
       }
     }
 
+    let simInFlight = false;
     async function runSimulation() {
+      if (simInFlight) {
+        return;
+      }
       const wf = currentWorkflow();
       if (!wf) {
         return;
@@ -269,6 +280,15 @@
           simStatus.textContent = "Invalid JSON in simulation context.";
         }
         return;
+      }
+
+      simInFlight = true;
+      if (simBtn) {
+        simBtn.disabled = true;
+        simBtn.setAttribute("aria-busy", "true");
+      }
+      if (simStatus) {
+        simStatus.textContent = "Running dry-run simulation...";
       }
 
       try {
@@ -290,6 +310,12 @@
       } catch (_err) {
         if (simStatus) {
           simStatus.textContent = "Simulation request failed.";
+        }
+      } finally {
+        simInFlight = false;
+        if (simBtn) {
+          simBtn.disabled = false;
+          simBtn.removeAttribute("aria-busy");
         }
       }
     }
@@ -313,13 +339,22 @@
     const aiGenBtn = document.getElementById("wf-ai-generate-btn");
     const aiStatus = document.getElementById("wf-ai-status");
 
+    let aiInFlight = false;
     async function generateWithAi() {
+      if (aiInFlight) {
+        return;
+      }
       const prompt = (aiPromptInput && aiPromptInput.value ? aiPromptInput.value : "").trim();
       if (!prompt) {
         if (aiStatus) {
           aiStatus.textContent = "Enter a workflow description first.";
         }
         return;
+      }
+      aiInFlight = true;
+      if (aiGenBtn) {
+        aiGenBtn.disabled = true;
+        aiGenBtn.setAttribute("aria-busy", "true");
       }
       if (aiStatus) {
         aiStatus.textContent = "Generating & validating DAG via Sovereign AI...";
@@ -355,11 +390,25 @@
         if (aiStatus) {
           aiStatus.textContent = "AI workflow generation request failed.";
         }
+      } finally {
+        aiInFlight = false;
+        if (aiGenBtn) {
+          aiGenBtn.disabled = false;
+          aiGenBtn.removeAttribute("aria-busy");
+        }
       }
     }
 
     if (aiGenBtn) {
       aiGenBtn.addEventListener("click", generateWithAi);
+    }
+    if (aiPromptInput) {
+      aiPromptInput.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          generateWithAi();
+        }
+      });
     }
 
     renderDag(currentWorkflow(), null);

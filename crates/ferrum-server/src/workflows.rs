@@ -1,17 +1,17 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::LazyLock;
 
 use askama::Template;
 use axum::Json;
 use axum::extract::{Form, Path, Query, State};
-use axum::http::header::CONTENT_TYPE;
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use chrono::{DateTime, Duration, Utc};
 use ferrum_core::{Entity, ModuleId, Permission};
 use ferrum_db::EntityRepo;
-use ferrum_tickets::{CreateTicketInput, Impact, TicketKind, Urgency};
+use ferrum_tickets::{CreateTicketInput, Impact, TicketError, TicketKind, Urgency};
 use ferrum_workflows::{
     ApprovalDecisionKind, CreateFormInput, CreateFreezeWindowInput, CreateProjectInput,
     CreateWorkflowInput, FormQuestion, FreezeEnforcement, ProjectStage, QuestionKind, TargetKind,
@@ -25,15 +25,16 @@ use crate::state::AppState;
 
 const WORKFLOW_DESIGNER_JS: &str = include_str!("../static/js/workflow-designer.js");
 
-pub async fn static_workflow_designer_js() -> Response {
-    (
-        [(
-            CONTENT_TYPE,
-            HeaderValue::from_static("application/javascript; charset=utf-8"),
-        )],
+static WORKFLOW_DESIGNER_JS_ETAG: LazyLock<String> =
+    LazyLock::new(|| crate::routes::compute_etag(WORKFLOW_DESIGNER_JS.as_bytes()));
+
+pub async fn static_workflow_designer_js(headers: HeaderMap) -> Response {
+    crate::routes::serve_static_asset(
+        &headers,
+        "application/javascript; charset=utf-8",
         WORKFLOW_DESIGNER_JS,
+        &WORKFLOW_DESIGNER_JS_ETAG,
     )
-        .into_response()
 }
 
 fn require_workflows_enabled(state: &AppState) -> Result<(), Response> {
@@ -56,8 +57,8 @@ fn require_workflows_ui_enabled(state: &AppState) -> Result<(), Response> {
     }
 }
 
-fn wf_error_response(err: WorkflowError) -> Response {
-    let status = match &err {
+fn wf_error_status(err: &WorkflowError) -> StatusCode {
+    match err {
         WorkflowError::Authz(_) => StatusCode::FORBIDDEN,
         WorkflowError::NotFound(_) => StatusCode::NOT_FOUND,
         WorkflowError::Dag(_)
@@ -65,8 +66,29 @@ fn wf_error_response(err: WorkflowError) -> Response {
         | WorkflowError::Form(_)
         | WorkflowError::Invalid(_) => StatusCode::BAD_REQUEST,
         WorkflowError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    (status, Json(json!({ "error": err.to_string() }))).into_response()
+    }
+}
+
+fn wf_error_response(err: WorkflowError) -> Response {
+    (
+        wf_error_status(&err),
+        Json(json!({ "error": err.to_string() })),
+    )
+        .into_response()
+}
+
+fn resolve_wf_notice(raw: &str) -> &'static str {
+    match raw {
+        "Decision recorded" | "decision_recorded" => "Decision recorded",
+        "Form submitted and workflow started" | "form_submitted" => {
+            "Form submitted and workflow started"
+        }
+        "validation_error" => "Invalid form input: please check required fields",
+        "Project created" | "project_created" => "Project created",
+        "Stage-gate workflow launched" | "stage_gate_launched" => "Stage-gate workflow launched",
+        "Freeze window created" | "freeze_created" => "Freeze window created",
+        _ => "",
+    }
 }
 
 // --- REST JSON API ---
@@ -206,6 +228,34 @@ pub async fn api_start_workflow(
         )
             .into_response();
     };
+    let entity = match state.db.get_entity(body.entity_id).await {
+        Ok(Some(e)) => e,
+        Ok(None) => {
+            return wf_error_response(WorkflowError::NotFound(format!(
+                "entity {}",
+                body.entity_id
+            )));
+        }
+        Err(err) => return wf_error_response(WorkflowError::Db(err)),
+    };
+    if !ctx.can(Permission::WorkflowManage, &entity.path)
+        && !ctx.can(Permission::TicketWrite, &entity.path)
+    {
+        return wf_error_response(WorkflowError::Authz(ferrum_core::AuthzError::Forbidden {
+            permission: Permission::WorkflowManage,
+            entity_path: entity.path.as_str().to_string(),
+        }));
+    }
+    let clean_context = match sanitize_json_value(&state, entity.path.as_str(), body.context, 0) {
+        Ok(v) => v,
+        Err(msg) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": msg })),
+            )
+                .into_response();
+        }
+    };
     match state
         .workflows
         .start_instance(
@@ -214,7 +264,7 @@ pub async fn api_start_workflow(
             body.entity_id,
             body.target_type,
             body.target_id,
-            body.context,
+            clean_context,
         )
         .await
     {
@@ -336,6 +386,51 @@ pub struct ApiSubmitForm {
     pub answers: Map<String, Value>,
 }
 
+const MAX_SANITIZE_DEPTH: usize = 32;
+
+fn sanitize_json_value(
+    state: &AppState,
+    entity_path: &str,
+    value: Value,
+    depth: usize,
+) -> Result<Value, String> {
+    if depth > MAX_SANITIZE_DEPTH {
+        return Err("JSON nesting depth exceeded".into());
+    }
+    match value {
+        Value::String(s) => {
+            let (scrubbed, _) = state.scan_text(entity_path, &s)?;
+            Ok(Value::String(scrubbed))
+        }
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(sanitize_json_value(state, entity_path, item, depth + 1)?);
+            }
+            Ok(Value::Array(out))
+        }
+        Value::Object(map) => {
+            let mut clean = Map::with_capacity(map.len());
+            for (k, v) in map {
+                clean.insert(k, sanitize_json_value(state, entity_path, v, depth + 1)?);
+            }
+            Ok(Value::Object(clean))
+        }
+        other => Ok(other),
+    }
+}
+
+fn sanitize_form_answers(
+    state: &AppState,
+    entity_path: &str,
+    normalized: Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
+    match sanitize_json_value(state, entity_path, Value::Object(normalized), 0)? {
+        Value::Object(map) => Ok(map),
+        _ => Ok(Map::new()),
+    }
+}
+
 pub async fn api_submit_form(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -356,22 +451,42 @@ pub async fn api_submit_form(
         Ok(f) => f,
         Err(err) => return wf_error_response(err),
     };
+    if let Err(authz) = ctx.require(Permission::TicketWrite, &form.entity_path) {
+        return wf_error_response(WorkflowError::Authz(authz));
+    }
 
-    let summary_title = body
-        .answers
+    // Validate form answers BEFORE creating any linked ticket to avoid orphan tickets.
+    let normalized = match ferrum_workflows::validate_submission(&form, &body.answers) {
+        Ok(n) => n,
+        Err(err) => return wf_error_response(WorkflowError::Form(err)),
+    };
+
+    // Scan all string answers with SecretGuard before persisting to ticket or workflow context.
+    let sanitized = match sanitize_form_answers(&state, form.entity_path.as_str(), normalized) {
+        Ok(s) => s,
+        Err(msg) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": msg })),
+            )
+                .into_response();
+        }
+    };
+
+    let summary_title = sanitized
         .get("title")
-        .or_else(|| body.answers.get("item"))
+        .or_else(|| sanitized.get("item"))
         .and_then(Value::as_str)
         .map(|s| format!("{}: {}", form.name, s))
         .unwrap_or_else(|| format!("Form submission: {}", form.name));
-    let description = serde_json::to_string_pretty(&body.answers).unwrap_or_default();
+    let description = serde_json::to_string_pretty(&sanitized).unwrap_or_default();
 
     let ticket_kind = match form.target_kind {
         TargetKind::Change => TicketKind::Change,
         _ => TicketKind::Request,
     };
 
-    let created_ticket = state
+    let created_ticket = match state
         .tickets
         .create_ticket(
             &ctx,
@@ -384,16 +499,27 @@ pub async fn api_submit_form(
                 description,
             },
         )
-        .await;
-
-    let ticket_id_str = match &created_ticket {
-        Ok(t) => t.id.to_string(),
-        Err(_) => Uuid::new_v4().to_string(),
+        .await
+    {
+        Ok(t) => {
+            state.notify_ticket_created(&t).await;
+            t
+        }
+        Err(ferrum_tickets::TicketError::Authz(e)) => {
+            return wf_error_response(WorkflowError::Authz(e));
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
     };
 
     match state
         .workflows
-        .submit_form(&ctx, &slug, &body.answers, ticket_id_str)
+        .submit_form(&ctx, &slug, &sanitized, created_ticket.id.to_string())
         .await
     {
         Ok(outcome) => (
@@ -401,7 +527,7 @@ pub async fn api_submit_form(
             Json(json!({
                 "form_slug": outcome.form_slug,
                 "answers": outcome.normalized_answers,
-                "ticket_id": created_ticket.ok().map(|t| t.id),
+                "ticket_id": Some(created_ticket.id),
                 "workflow_instance": outcome.workflow_instance,
             })),
         )
@@ -655,7 +781,7 @@ pub async fn workflows_page(
         workflows_json,
         pending_approvals,
         active_instances_count: instances.len(),
-        message: q.msg,
+        message: resolve_wf_notice(&q.msg).to_string(),
     };
     match tpl.render() {
         Ok(html) => Html(html).into_response(),
@@ -693,11 +819,7 @@ pub async fn decide_approval_form(
         .await
     {
         Ok(_) => Redirect::to("/workflows?msg=Decision+recorded").into_response(),
-        Err(err) => {
-            let encoded = url::form_urlencoded::byte_serialize(err.to_string().as_bytes())
-                .collect::<String>();
-            Redirect::to(&format!("/workflows?msg={encoded}")).into_response()
-        }
+        Err(err) => (wf_error_status(&err), err.to_string()).into_response(),
     }
 }
 
@@ -769,7 +891,7 @@ pub async fn forms_page(
 
     let tpl = FormsPageTemplate {
         forms,
-        message: q.msg,
+        message: resolve_wf_notice(&q.msg).to_string(),
     };
     match tpl.render() {
         Ok(html) => Html(html).into_response(),
@@ -793,29 +915,47 @@ pub async fn submit_form_ui(
     let form = match state.workflows.get_form_by_slug(&ctx, &slug).await {
         Ok(f) => f,
         Err(err) => {
-            let encoded = url::form_urlencoded::byte_serialize(err.to_string().as_bytes())
-                .collect::<String>();
-            return Redirect::to(&format!("/forms?msg={encoded}")).into_response();
+            return (wf_error_status(&err), err.to_string()).into_response();
         }
     };
+    if let Err(authz) = ctx.require(Permission::TicketWrite, &form.entity_path) {
+        return (StatusCode::FORBIDDEN, authz.to_string()).into_response();
+    }
 
     let mut answers = Map::new();
     for (k, v) in raw_fields {
         answers.insert(k, Value::String(v));
     }
 
-    let summary_title = answers
+    // Validate form answers BEFORE creating any linked ticket to avoid orphan tickets.
+    let normalized = match ferrum_workflows::validate_submission(&form, &answers) {
+        Ok(n) => n,
+        Err(_) => {
+            return Redirect::to("/forms?msg=validation_error").into_response();
+        }
+    };
+
+    // Scan all string answers with SecretGuard before persisting to ticket or workflow context.
+    let sanitized = match sanitize_form_answers(&state, form.entity_path.as_str(), normalized) {
+        Ok(s) => s,
+        Err(msg) => {
+            return (StatusCode::UNPROCESSABLE_ENTITY, msg).into_response();
+        }
+    };
+
+    let summary_title = sanitized
         .get("title")
-        .or_else(|| answers.get("item"))
+        .or_else(|| sanitized.get("item"))
         .and_then(Value::as_str)
         .map(|s| format!("{}: {}", form.name, s))
         .unwrap_or_else(|| format!("Form submission: {}", form.name));
-    let description = serde_json::to_string_pretty(&answers).unwrap_or_default();
+    let description = serde_json::to_string_pretty(&sanitized).unwrap_or_default();
+
     let ticket_kind = match form.target_kind {
         TargetKind::Change => TicketKind::Change,
         _ => TicketKind::Request,
     };
-    let ticket_id = state
+    let ticket_id = match state
         .tickets
         .create_ticket(
             &ctx,
@@ -829,20 +969,29 @@ pub async fn submit_form_ui(
             },
         )
         .await
-        .map(|t| t.id.to_string())
-        .unwrap_or_else(|_| Uuid::new_v4().to_string());
+    {
+        Ok(t) => {
+            state.notify_ticket_created(&t).await;
+            t.id.to_string()
+        }
+        Err(TicketError::Authz(e)) => {
+            return (StatusCode::FORBIDDEN, e.to_string()).into_response();
+        }
+        Err(TicketError::NotFound | TicketError::EntityNotFound) => {
+            return (StatusCode::NOT_FOUND, "target entity or ticket not found").into_response();
+        }
+        Err(err) => {
+            return (StatusCode::BAD_REQUEST, err.to_string()).into_response();
+        }
+    };
 
     match state
         .workflows
-        .submit_form(&ctx, &slug, &answers, ticket_id)
+        .submit_form(&ctx, &slug, &sanitized, ticket_id)
         .await
     {
         Ok(_) => Redirect::to("/forms?msg=Form+submitted+and+workflow+started").into_response(),
-        Err(err) => {
-            let encoded = url::form_urlencoded::byte_serialize(err.to_string().as_bytes())
-                .collect::<String>();
-            Redirect::to(&format!("/forms?msg={encoded}")).into_response()
-        }
+        Err(err) => (wf_error_status(&err), err.to_string()).into_response(),
     }
 }
 
@@ -944,7 +1093,7 @@ pub async fn projects_page(
         projects,
         freezes,
         entities,
-        message: q.msg,
+        message: resolve_wf_notice(&q.msg).to_string(),
     };
     match tpl.render() {
         Ok(html) => Html(html).into_response(),
@@ -988,11 +1137,7 @@ pub async fn create_project_ui(
         .await
     {
         Ok(_) => Redirect::to("/projects?msg=Project+created").into_response(),
-        Err(err) => {
-            let encoded = url::form_urlencoded::byte_serialize(err.to_string().as_bytes())
-                .collect::<String>();
-            Redirect::to(&format!("/projects?msg={encoded}")).into_response()
-        }
+        Err(err) => (wf_error_status(&err), err.to_string()).into_response(),
     }
 }
 
@@ -1009,11 +1154,7 @@ pub async fn advance_project_ui(
     };
     match state.workflows.request_project_stage_gate(&ctx, id).await {
         Ok(_) => Redirect::to("/projects?msg=Stage-gate+workflow+launched").into_response(),
-        Err(err) => {
-            let encoded = url::form_urlencoded::byte_serialize(err.to_string().as_bytes())
-                .collect::<String>();
-            Redirect::to(&format!("/projects?msg={encoded}")).into_response()
-        }
+        Err(err) => (wf_error_status(&err), err.to_string()).into_response(),
     }
 }
 
@@ -1063,10 +1204,6 @@ pub async fn create_freeze_ui(
         .await
     {
         Ok(_) => Redirect::to("/projects?msg=Freeze+window+created").into_response(),
-        Err(err) => {
-            let encoded = url::form_urlencoded::byte_serialize(err.to_string().as_bytes())
-                .collect::<String>();
-            Redirect::to(&format!("/projects?msg={encoded}")).into_response()
-        }
+        Err(err) => (wf_error_status(&err), err.to_string()).into_response(),
     }
 }

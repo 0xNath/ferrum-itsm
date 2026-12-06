@@ -1,12 +1,13 @@
 #![forbid(unsafe_code)]
 
 use std::str::FromStr;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ferrum_core::audit::{GENESIS_HASH, HashChain};
 use ferrum_core::{AuditEntry, Entity, EntityPath, Role, RoleAssignment};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use uuid::Uuid;
 
@@ -34,9 +35,15 @@ impl SqliteStore {
         let opts = SqliteConnectOptions::from_str(url)?
             .create_if_missing(true)
             .foreign_keys(true)
-            .journal_mode(SqliteJournalMode::Wal);
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_secs(5))
+            .synchronous(SqliteSynchronous::Normal)
+            .pragma("cache_size", "-32000")
+            .pragma("temp_store", "MEMORY");
         let pool = SqlitePoolOptions::new()
             .max_connections(max_connections.max(1))
+            .acquire_timeout(Duration::from_secs(10))
+            .idle_timeout(Duration::from_secs(300))
             .connect_with(opts)
             .await?;
         let store = Self { pool };
@@ -55,6 +62,10 @@ impl SqliteStore {
         Ok(store)
     }
 
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
     pub async fn migrate(&self) -> Result<(), DbError> {
         SQLITE_MIGRATOR.run(&self.pool).await?;
         Ok(())
@@ -62,6 +73,28 @@ impl SqliteStore {
 
     pub async fn ping(&self) -> Result<(), DbError> {
         sqlx::query("SELECT 1").execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Creates an atomic, self-contained SQLite backup snapshot at `dest` via `VACUUM INTO`.
+    pub async fn backup_to(&self, dest: &std::path::Path) -> Result<(), DbError> {
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| DbError::Integrity(format!("create backup dir: {e}")))?;
+        }
+        if dest.exists() {
+            std::fs::remove_file(dest)
+                .map_err(|e| DbError::Integrity(format!("remove existing backup file: {e}")))?;
+        }
+        let dest_str = dest
+            .to_str()
+            .ok_or_else(|| DbError::Integrity("backup path is not valid UTF-8".into()))?;
+        sqlx::query("VACUUM INTO ?")
+            .bind(dest_str)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 }
@@ -145,7 +178,7 @@ fn row_to_entity(row: sqlx::sqlite::SqliteRow) -> Result<Entity, DbError> {
 #[async_trait]
 impl UserRepo for SqliteStore {
     async fn upsert_oidc_user(&self, input: &OidcUserUpsert) -> Result<OidcUpsertOutcome, DbError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let now = Utc::now();
         let now_s = now.to_rfc3339();
 
@@ -524,7 +557,7 @@ impl TicketRepo for SqliteStore {
     }
 
     async fn create_ticket(&self, ticket: &mut TicketRecord) -> Result<(), DbError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let next_num: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(number), 0) + 1 FROM tickets")
             .fetch_one(&mut *tx)
             .await?;
@@ -710,7 +743,7 @@ fn row_to_ticket(row: sqlx::sqlite::SqliteRow) -> Result<TicketRecord, DbError> 
 #[async_trait]
 impl AuditRepo for SqliteStore {
     async fn append_audit(&self, entry: NewAuditEntry) -> Result<AuditEntry, DbError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let last = sqlx::query("SELECT seq, entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1")
             .fetch_optional(&mut *tx)
             .await?;
@@ -2183,7 +2216,7 @@ impl VaultRepo for SqliteStore {
         burned_by: Uuid,
         burned_at: DateTime<Utc>,
     ) -> Result<Option<(Vec<u8>, Vec<u8>)>, DbError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let row = sqlx::query(
             "SELECT ciphertext, nonce FROM vault_secrets
               WHERE id = ?1

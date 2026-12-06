@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use ferrum_ai::{AiAction, AiError, CopilotRequest};
-use ferrum_core::{Entity, ModuleId, Permission};
+use ferrum_core::{AuthzError, Entity, ModuleId, Permission};
 use ferrum_db::EntityRepo;
 use ferrum_kb::{CreateKbArticleInput, KbError, KbVisibility, UpdateKbArticleInput};
 use futures_util::stream;
@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::state::AppState;
+use crate::state::{AppState, is_technician};
 
 fn module_disabled_response(name: &str) -> Response {
     (
@@ -28,15 +28,30 @@ fn module_disabled_response(name: &str) -> Response {
         .into_response()
 }
 
-fn kb_err_response(err: KbError) -> Response {
-    let status = match &err {
+fn kb_error_status(err: &KbError) -> StatusCode {
+    match err {
         KbError::Authz(_) => StatusCode::FORBIDDEN,
         KbError::NotFound(_) => StatusCode::NOT_FOUND,
         KbError::InvalidInput(_) => StatusCode::BAD_REQUEST,
         KbError::SecretBlocked(_) => StatusCode::UNPROCESSABLE_ENTITY,
         KbError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    (status, Json(json!({ "error": err.to_string() }))).into_response()
+    }
+}
+
+fn kb_err_response(err: KbError) -> Response {
+    (
+        kb_error_status(&err),
+        Json(json!({ "error": err.to_string() })),
+    )
+        .into_response()
+}
+
+fn resolve_kb_notice(code: &str) -> &'static str {
+    match code {
+        "published" | "Article published and indexed" => "Article published and indexed",
+        "updated" | "Article updated" => "Article updated",
+        _ => "",
+    }
 }
 
 fn ai_err_response(err: AiError) -> Response {
@@ -199,12 +214,27 @@ async fn resolve_copilot_request(
     ctx: &ferrum_core::AuthorizedContext,
     body: CopilotApiBody,
 ) -> Result<(CopilotRequest, String), AiError> {
+    if !ctx.can_anywhere(Permission::AiUse) {
+        return Err(AiError::Authz(AuthzError::Forbidden {
+            permission: Permission::AiUse,
+            entity_path: "/root/".into(),
+        }));
+    }
     if let Some(tid) = body.ticket_id {
         let ticket = state
             .tickets
             .get_ticket(ctx, tid)
             .await
-            .map_err(|e| AiError::NotFound(e.to_string()))?;
+            .map_err(|e| match e {
+                ferrum_tickets::TicketError::Authz(a) => AiError::Authz(a),
+                other => AiError::NotFound(other.to_string()),
+            })?;
+        if !is_technician(ctx) && ticket.requester_id != ctx.user_id {
+            return Err(AiError::Authz(AuthzError::Forbidden {
+                permission: Permission::TicketRead,
+                entity_path: ticket.entity_path.as_str().to_string(),
+            }));
+        }
         let followups = state
             .tickets
             .list_followups(ctx, tid)
@@ -456,27 +486,20 @@ pub struct KbPageQuery {
     pub q: Option<String>,
     #[serde(default)]
     pub msg: Option<String>,
-    #[serde(default)]
-    pub err: Option<String>,
 }
 
-pub async fn kb_page(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<KbPageQuery>,
+async fn render_kb_page(
+    state: &AppState,
+    ctx: &ferrum_core::AuthorizedContext,
+    q_val: String,
+    message: String,
+    error: String,
+    status: StatusCode,
 ) -> Response {
-    if !state.modules.is_enabled(ModuleId::KnowledgeBase) {
-        return (StatusCode::NOT_FOUND, "Knowledge Base module is disabled").into_response();
-    }
-    let Some(ctx) = state.authenticate_headers(&headers).await else {
-        return Redirect::to("/login").into_response();
-    };
-
-    let q_val = query.q.clone().unwrap_or_default();
     let articles = state
         .kb
         .list_articles(
-            &ctx,
+            ctx,
             if q_val.trim().is_empty() {
                 None
             } else {
@@ -525,13 +548,33 @@ pub async fn kb_page(
         can_read_internal: ctx.can_anywhere(Permission::KbReadInternal),
         total_public,
         total_internal,
-        message: query.msg.unwrap_or_default(),
-        error: query.err.unwrap_or_default(),
+        message,
+        error,
     };
     match tpl.render() {
-        Ok(html) => Html(html).into_response(),
+        Ok(html) => (status, Html(html)).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+pub async fn kb_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<KbPageQuery>,
+) -> Response {
+    if !state.modules.is_enabled(ModuleId::KnowledgeBase) {
+        return (StatusCode::NOT_FOUND, "Knowledge Base module is disabled").into_response();
+    }
+    let Some(ctx) = state.authenticate_headers(&headers).await else {
+        return Redirect::to("/login").into_response();
+    };
+    if !ctx.can_anywhere(Permission::KbRead) {
+        return (StatusCode::FORBIDDEN, "kb:read permission required").into_response();
+    }
+
+    let q_val = query.q.clone().unwrap_or_default();
+    let message = resolve_kb_notice(query.msg.as_deref().unwrap_or("")).to_string();
+    render_kb_page(&state, &ctx, q_val, message, String::new(), StatusCode::OK).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -557,6 +600,9 @@ pub async fn kb_create_form(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    if !ctx.can_anywhere(Permission::KbWrite) {
+        return (StatusCode::FORBIDDEN, "kb:write permission required").into_response();
+    }
     let visibility = KbVisibility::parse(&form.visibility).unwrap_or(KbVisibility::Public);
     let tags: Vec<String> = form
         .tags
@@ -580,11 +626,22 @@ pub async fn kb_create_form(
         )
         .await
     {
-        Ok(_) => Redirect::to("/kb?msg=Article+published+and+indexed").into_response(),
+        Ok(_) => Redirect::to("/kb?msg=published").into_response(),
         Err(err) => {
-            let enc = url::form_urlencoded::byte_serialize(err.to_string().as_bytes())
-                .collect::<String>();
-            Redirect::to(&format!("/kb?err={enc}")).into_response()
+            let status = kb_error_status(&err);
+            if ctx.can_anywhere(Permission::KbRead) {
+                render_kb_page(
+                    &state,
+                    &ctx,
+                    String::new(),
+                    String::new(),
+                    err.to_string(),
+                    status,
+                )
+                .await
+            } else {
+                (status, err.to_string()).into_response()
+            }
         }
     }
 }
@@ -610,6 +667,9 @@ pub async fn kb_edit_form(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    if !ctx.can_anywhere(Permission::KbWrite) {
+        return (StatusCode::FORBIDDEN, "kb:write permission required").into_response();
+    }
     let visibility = KbVisibility::parse(&form.visibility);
     let tags: Vec<String> = form
         .tags
@@ -632,13 +692,22 @@ pub async fn kb_edit_form(
         )
         .await
     {
-        Ok(art) => {
-            Redirect::to(&format!("/kb?msg=Updated+to+revision+v{}", art.version)).into_response()
-        }
+        Ok(_) => Redirect::to("/kb?msg=updated").into_response(),
         Err(err) => {
-            let enc = url::form_urlencoded::byte_serialize(err.to_string().as_bytes())
-                .collect::<String>();
-            Redirect::to(&format!("/kb?err={enc}")).into_response()
+            let status = kb_error_status(&err);
+            if ctx.can_anywhere(Permission::KbRead) {
+                render_kb_page(
+                    &state,
+                    &ctx,
+                    String::new(),
+                    String::new(),
+                    err.to_string(),
+                    status,
+                )
+                .await
+            } else {
+                (status, err.to_string()).into_response()
+            }
         }
     }
 }

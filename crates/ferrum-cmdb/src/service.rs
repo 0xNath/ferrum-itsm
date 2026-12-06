@@ -20,6 +20,17 @@ use crate::model::{
 };
 use crate::schema::{SchemaError, builtin_ci_types, validate_attributes};
 
+fn require_anywhere(ctx: &AuthorizedContext, permission: Permission) -> Result<(), CmdbError> {
+    if ctx.can_anywhere(permission) {
+        Ok(())
+    } else {
+        Err(CmdbError::Authz(AuthzError::Forbidden {
+            permission,
+            entity_path: "/root/".into(),
+        }))
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum CmdbError {
     #[error("authorization error: {0}")]
@@ -214,6 +225,7 @@ where
     }
 
     pub async fn get_ci(&self, ctx: &AuthorizedContext, id: Uuid) -> Result<CiItem, CmdbError> {
+        require_anywhere(ctx, Permission::CmdbRead)?;
         let rec = self.repo.get_ci(id).await?.ok_or(CmdbError::CiNotFound)?;
         let ci = CiItem::from_record(rec).map_err(CmdbError::Validation)?;
         ctx.require(Permission::CmdbRead, &ci.entity_path)?;
@@ -259,6 +271,7 @@ where
         id: Uuid,
         patch: UpdateCiInput,
     ) -> Result<CiItem, CmdbError> {
+        require_anywhere(ctx, Permission::CmdbWrite)?;
         let rec = self.repo.get_ci(id).await?.ok_or(CmdbError::CiNotFound)?;
         let mut ci = CiItem::from_record(rec).map_err(CmdbError::Validation)?;
         ctx.require(Permission::CmdbWrite, &ci.entity_path)?;
@@ -337,6 +350,7 @@ where
         target_ci_id: Uuid,
         relation_kind: RelationKind,
     ) -> Result<CiRelation, CmdbError> {
+        require_anywhere(ctx, Permission::CmdbWrite)?;
         if source_ci_id == target_ci_id {
             return Err(CmdbError::Validation(
                 "self-referential CI relations are not allowed".into(),
@@ -481,6 +495,8 @@ where
         ticket_id: Uuid,
         ci_id: Uuid,
     ) -> Result<BlastRadiusReport, CmdbError> {
+        require_anywhere(ctx, Permission::TicketWrite)?;
+        require_anywhere(ctx, Permission::CmdbRead)?;
         let ticket = self
             .repo
             .get_ticket(ticket_id)
@@ -710,6 +726,7 @@ where
         finding_id: Uuid,
         decision: ReconcileDecision,
     ) -> Result<DriftFinding, CmdbError> {
+        require_anywhere(ctx, Permission::CmdbReconcile)?;
         let rec = self
             .repo
             .get_drift_finding(finding_id)

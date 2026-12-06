@@ -1,0 +1,24 @@
+# Maintainer: Ferrum ITSM Maintainers <maintainers@ferrum-itsm.local>
+pkgname=ferrum-itsm
+pkgver=0.6.0
+pkgrel=0
+pkgdesc="KISS, memory-safe modular ITSM & CMDB server written in Rust"
+url="https://github.com/0xNath/ferrum-itsm"
+arch="x86_64 aarch64"
+license="GPL-3.0-or-later"
+makedepends="cargo"
+subpackages="$pkgname-openrc"
+source="$pkgname-$pkgver.tar.gz::https://github.com/0xNath/ferrum-itsm/archive/refs/tags/v$pkgver.tar.gz
+	ferrum-itsm.initd"
+options="!check net"
+
+build() {
+	cargo build --release --locked --bin ferrum-itsm
+}
+
+package() {
+	install -Dm755 target/release/ferrum-itsm "$pkgdir"/usr/bin/ferrum-itsm
+	install -Dm640 deploy/config.example.toml "$pkgdir"/etc/ferrum-itsm/config.toml
+	install -Dm755 "$srcdir"/ferrum-itsm.initd "$pkgdir"/etc/init.d/ferrum-itsm
+	install -Dm644 LICENSE "$pkgdir"/usr/share/licenses/"$pkgname"/LICENSE
+}

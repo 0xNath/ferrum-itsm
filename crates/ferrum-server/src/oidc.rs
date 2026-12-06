@@ -2,6 +2,7 @@
 
 //! OIDC Authorization Code + PKCE (S256) login: HTTP client and the two routes.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use askama::Template;
@@ -12,10 +13,12 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use chrono::Utc;
 use ferrum_core::oidc::OIDC_TX_COOKIE_NAME;
+use ferrum_core::ssrf::is_disallowed_host;
 use ferrum_core::{
     AuthorizedContext, IdTokenClaims, OidcConfig, OidcError, OidcMapper, OidcTransaction,
 };
 use ferrum_db::{AuditRepo, NewAuditEntry, OidcAssignmentInput, OidcUserUpsert, UserRepo};
+use ferrum_webhooks::PublicDnsResolver;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::OnceCell;
@@ -45,7 +48,35 @@ struct Endpoints {
     token: String,
 }
 
-/// Real client: `reqwest` over rustls, endpoints from config or OIDC discovery.
+/// Validates an OIDC issuer or endpoint URL: requires `https://` and blocks loopback,
+/// RFC 1918, link-local, metadata, and IPv4-mapped IPv6 SSRF targets.
+pub fn validate_oidc_endpoint_url(raw: &str) -> Result<String, OidcError> {
+    let trimmed = raw.trim();
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|e| OidcError::Provider(format!("invalid OIDC endpoint URL: {e}")))?;
+    if parsed.scheme() != "https" {
+        return Err(OidcError::Provider(
+            "OIDC endpoint URL must use https://".into(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(OidcError::Provider(
+            "OIDC endpoint URL must not embed credentials".into(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| OidcError::Provider("OIDC endpoint URL missing host".into()))?;
+    if is_disallowed_host(host) {
+        return Err(OidcError::Provider(format!(
+            "OIDC endpoint host '{host}' is blocked by SSRF guard"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Real client: `reqwest` over rustls with connect-time `PublicDnsResolver`,
+/// endpoints from config or OIDC discovery.
 pub struct HttpOidcClient {
     config: OidcConfig,
     http: reqwest::Client,
@@ -57,8 +88,9 @@ impl HttpOidcClient {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(PublicDnsResolver))
             .build()
-            .unwrap_or_default();
+            .expect("oidc reqwest client");
         Self {
             config,
             http,
@@ -74,14 +106,13 @@ impl HttpOidcClient {
                     &self.config.token_endpoint,
                 ) {
                     return Ok(Endpoints {
-                        authorization: a.clone(),
-                        token: t.clone(),
+                        authorization: validate_oidc_endpoint_url(a)?,
+                        token: validate_oidc_endpoint_url(t)?,
                     });
                 }
-                let url = format!(
-                    "{}/.well-known/openid-configuration",
-                    self.config.issuer_url.trim_end_matches('/')
-                );
+                let validated_issuer = validate_oidc_endpoint_url(&self.config.issuer_url)?;
+                let expected_issuer = validated_issuer.trim_end_matches('/');
+                let url = format!("{expected_issuer}/.well-known/openid-configuration");
                 let doc: serde_json::Value = self
                     .http
                     .get(url)
@@ -92,11 +123,27 @@ impl HttpOidcClient {
                     .json()
                     .await
                     .map_err(|e| OidcError::Provider(format!("discovery decode failed: {e}")))?;
+
+                // OIDC Discovery §4.3: discovery issuer MUST match configured issuer_url.
+                let doc_issuer = doc
+                    .get("issuer")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim_end_matches('/'))
+                    .ok_or_else(|| {
+                        OidcError::Provider("discovery document missing issuer".into())
+                    })?;
+                if doc_issuer != expected_issuer {
+                    return Err(OidcError::Provider(format!(
+                        "discovery issuer mismatch: expected '{expected_issuer}', got '{doc_issuer}'"
+                    )));
+                }
+
                 let pick = |key: &str, over: &Option<String>| -> Result<String, OidcError> {
-                    over.clone()
+                    let raw = over
+                        .clone()
                         .or_else(|| doc.get(key).and_then(|v| v.as_str()).map(str::to_string))
-                        .filter(|u| u.starts_with("https://"))
-                        .ok_or_else(|| OidcError::Provider(format!("discovery lacks {key}")))
+                        .ok_or_else(|| OidcError::Provider(format!("discovery lacks {key}")))?;
+                    validate_oidc_endpoint_url(&raw)
                 };
                 Ok(Endpoints {
                     authorization: pick(
@@ -424,4 +471,74 @@ pub async fn oidc_callback(
         resp.headers_mut().append(SET_COOKIE, v);
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_oidc_config(issuer_url: &str) -> OidcConfig {
+        OidcConfig {
+            enabled: true,
+            issuer_url: issuer_url.into(),
+            client_id: "ferrum-test".into(),
+            client_secret: None,
+            redirect_uri: "https://itsm.example.org/auth/oidc/callback".into(),
+            scopes: "openid profile email".into(),
+            groups_claim: "groups".into(),
+            authorization_endpoint: None,
+            token_endpoint: None,
+            default_entity_path: None,
+            default_role: "requester".into(),
+            group_mappings: vec![],
+        }
+    }
+
+    #[test]
+    fn validate_oidc_endpoint_url_blocks_ssrf_and_plaintext() {
+        for bad in [
+            "http://idp.example.org/auth",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://10.0.0.1/oauth/token",
+            "https://[::ffff:127.0.0.1]/oauth/token",
+            "https://metadata.google.internal./computeMetadata/v1/",
+            "https://localhost/oauth/authorize",
+            "https://user:pass@idp.example.org/auth",
+        ] {
+            assert!(
+                validate_oidc_endpoint_url(bad).is_err(),
+                "expected validate_oidc_endpoint_url to reject: {bad}"
+            );
+        }
+
+        assert_eq!(
+            validate_oidc_endpoint_url("https://idp.example.org/auth").unwrap(),
+            "https://idp.example.org/auth"
+        );
+    }
+
+    #[tokio::test]
+    async fn http_oidc_client_rejects_private_issuer_and_endpoints_before_network() {
+        for bad_issuer in ["https://127.0.0.1:9999", "https://169.254.169.254"] {
+            let client = HttpOidcClient::new(test_oidc_config(bad_issuer));
+            let err = client
+                .authorization_endpoint()
+                .await
+                .expect_err("private/loopback issuer must be rejected before network");
+            assert!(
+                err.to_string().contains("SSRF"),
+                "expected SSRF error for {bad_issuer}, got: {err}"
+            );
+        }
+
+        let mut cfg = test_oidc_config("https://idp.example.org");
+        cfg.authorization_endpoint = Some("https://idp.example.org/auth".into());
+        cfg.token_endpoint = Some("https://10.0.0.5/token".into());
+        let client = HttpOidcClient::new(cfg);
+        let err = client
+            .authorization_endpoint()
+            .await
+            .expect_err("private token_endpoint override must be rejected");
+        assert!(err.to_string().contains("SSRF"));
+    }
 }

@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ferrum_core::audit::{GENESIS_HASH, HashChain};
@@ -31,11 +33,19 @@ impl PostgresStore {
     pub async fn connect(url: &str, max_connections: u32) -> Result<Self, DbError> {
         let pool = PgPoolOptions::new()
             .max_connections(max_connections.max(1))
+            .acquire_timeout(Duration::from_secs(10))
+            .idle_timeout(Duration::from_secs(300))
+            .max_lifetime(Duration::from_secs(1800))
+            .test_before_acquire(true)
             .connect(url)
             .await?;
         let store = Self { pool };
         store.migrate().await?;
         Ok(store)
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     pub async fn migrate(&self) -> Result<(), DbError> {

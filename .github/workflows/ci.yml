@@ -31,21 +31,22 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Clippy (-D warnings)
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Run unit and integration tests (SQLite)
-        run: cargo test
+        run: cargo test --locked
 
-      - name: Validate packaging script syntax
-        run: bash -n deploy/build-deb.sh
+      - name: Validate packaging scripts syntax
+        run: make pkg-check
 
       - name: Strict CSP & XSS static check
+        run: make csp-check
+
+      - name: Config, release consistency & JS smoke check
         run: |
-          if grep -rnE '<script[^>]*>[^<]|<style|[[:space:]]on[a-z]+=|innerHTML' crates/ferrum-server/templates crates/ferrum-server/static/js; then
-            echo "CSP violation detected in templates or JS!"
-            exit 1
-          fi
-          echo "CSP check passed (0 violations)"
+          cargo run --locked --bin ferrum-itsm -- --config deploy/config.example.toml --check
+          make release-check
+          make js-check
 
   postgres:
     name: PostgreSQL 16 Integration Tests
@@ -77,3 +78,38 @@ jobs:
         env:
           DATABASE_URL: postgres://ferrum:ferrum_ci_password@127.0.0.1:5432/ferrum_itsm
         run: cargo test -p ferrum-db --test postgres_store -- --nocapture
+
+  package-smoke:
+    name: Containerized .deb & .rpm Package Smoke Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable branch, 2026-10-15
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install rpm packaging tool
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm
+
+      - name: Build release binary, .deb, and .rpm packages
+        run: |
+          cargo build --release --locked --bin ferrum-itsm
+          SKIP_BUILD=1 ARCH=amd64 bash deploy/build-deb.sh
+          SKIP_BUILD=1 RPM_ARCH=x86_64 bash deploy/build-rpm.sh
+
+      - name: Verify .deb install & --check inside Debian 12 container
+        run: |
+          docker run --rm -v "$PWD/dist:/pkg:ro" debian:12-slim sh -eu -c '
+            dpkg -i /pkg/ferrum-itsm_*.deb
+            ferrum-itsm --config /etc/ferrum-itsm/config.toml --check
+          '
+
+      - name: Verify .rpm install & --check inside Rocky Linux 9 container
+        run: |
+          docker run --rm -v "$PWD/dist:/pkg:ro" rockylinux:9-minimal sh -eu -c '
+            rpm -i --nodeps /pkg/ferrum-itsm-*.rpm
+            ferrum-itsm --config /etc/ferrum-itsm/config.toml --check
+          '

@@ -17,6 +17,7 @@ pub mod event_bus;
 pub mod modules;
 pub mod oidc;
 pub mod rbac;
+pub mod ssrf;
 
 pub use audit::{AuditEntry, AuditError, HashChain};
 pub use auth::{

@@ -14,8 +14,8 @@
   </p>
 </div>
 
-<div class="card impact-card">
-  <h2 class="card-title">Business-Service Blast Radius</h2>
+<section class="card impact-card" aria-labelledby="cmdb-blast-radius-heading">
+  <h2 class="card-title" id="cmdb-blast-radius-heading">Business-Service Blast Radius</h2>
   <div class="kpi-row">
     <div class="kpi">
       <div class="kpi-label">Impact Score</div>
@@ -33,26 +33,29 @@
   {% if impacted_services.is_empty() %}
   <p class="muted">No downstream business services are currently impacted by this CI.</p>
   {% else %}
-  <table class="table">
-    <thead>
-      <tr>
-        <th>Business Service</th>
-        <th>Criticality</th>
-        <th>Hops</th>
-        <th>Impact Propagation Path</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for svc in impacted_services %}
-      <tr>
-        <td><a href="/cmdb/{{ svc.ci_id }}"><strong>{{ svc.name }}</strong></a></td>
-        <td><span class="badge badge-critical">{{ svc.criticality }}</span></td>
-        <td>{{ svc.depth }}</td>
-        <td class="mono">{% for step in svc.path %}{% if !loop.first %} &rarr; {% endif %}{{ step }}{% endfor %}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table class="table">
+      <caption class="sr-only">Impacted business services</caption>
+      <thead>
+        <tr>
+          <th>Business Service</th>
+          <th>Criticality</th>
+          <th>Hops</th>
+          <th>Impact Propagation Path</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for svc in impacted_services %}
+        <tr>
+          <td><a href="/cmdb/{{ svc.ci_id }}"><strong>{{ svc.name }}</strong></a></td>
+          <td><span class="badge badge-critical">{{ svc.criticality }}</span></td>
+          <td>{{ svc.depth }}</td>
+          <td class="mono">{% for step in svc.path %}{% if !loop.first %} &rarr; {% endif %}{{ step }}{% endfor %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {% endif %}
   {% if !dependency_paths.is_empty() %}
   <p class="muted">All downstream propagation paths:</p>
@@ -62,35 +65,38 @@
     {% endfor %}
   </ul>
   {% endif %}
-</div>
+</section>
 
 <div class="grid-2">
-  <div class="card">
-    <h2 class="card-title">Validated Attributes</h2>
+  <section class="card" aria-labelledby="cmdb-attributes-heading">
+    <h2 class="card-title" id="cmdb-attributes-heading">Validated Attributes</h2>
     {% if attributes.is_empty() %}
     <p class="muted">No attributes recorded.</p>
     {% else %}
-    <table class="table">
-      <thead>
-        <tr>
-          <th>Attribute</th>
-          <th>Value</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for attr in attributes %}
-        <tr>
-          <td class="mono">{{ attr.key }}</td>
-          <td class="mono">{{ attr.value }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+    <div class="table-wrap">
+      <table class="table">
+        <caption class="sr-only">Validated CI attributes</caption>
+        <thead>
+          <tr>
+            <th>Attribute</th>
+            <th>Value</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for attr in attributes %}
+          <tr>
+            <td class="mono">{{ attr.key }}</td>
+            <td class="mono">{{ attr.value }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
     {% endif %}
-  </div>
+  </section>
 
-  <div class="card">
-    <h2 class="card-title">Dependencies</h2>
+  <section class="card" aria-labelledby="cmdb-dependencies-heading">
+    <h2 class="card-title" id="cmdb-dependencies-heading">Dependencies</h2>
     <h3>Upstream (depends on / runs on)</h3>
     {% if upstream.is_empty() %}
     <p class="muted">None.</p>
@@ -120,36 +126,39 @@
       {% endfor %}
     </ul>
     {% endif %}
-  </div>
+  </section>
 </div>
 
-<div class="card">
-  <h2 class="card-title">Linked Tickets &amp; Changes</h2>
+<section class="card" aria-labelledby="cmdb-linked-tickets-heading">
+  <h2 class="card-title" id="cmdb-linked-tickets-heading">Linked Tickets &amp; Changes</h2>
   {% if linked_tickets.is_empty() %}
   <p class="muted">No tickets or changes are currently linked to this CI.</p>
   {% else %}
-  <table class="table">
-    <thead>
-      <tr>
-        <th>#</th>
-        <th>Title</th>
-        <th>Kind</th>
-        <th>Priority</th>
-        <th>Status</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for t in linked_tickets %}
-      <tr>
-        <td><a href="/tickets/{{ t.id }}">#{{ t.number }}</a></td>
-        <td><a href="/tickets/{{ t.id }}">{{ t.title }}</a></td>
-        <td><span class="badge">{{ t.kind }}</span></td>
-        <td><span class="badge">{{ t.priority }}</span></td>
-        <td><span class="badge">{{ t.status }}</span></td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="table-wrap">
+    <table class="table">
+      <caption class="sr-only">Linked tickets and changes</caption>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Title</th>
+          <th>Kind</th>
+          <th>Priority</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for t in linked_tickets %}
+        <tr>
+          <td><a href="/tickets/{{ t.id }}">#{{ t.number }}</a></td>
+          <td><a href="/tickets/{{ t.id }}">{{ t.title }}</a></td>
+          <td><span class="badge">{{ t.kind }}</span></td>
+          <td><span class="badge">{{ t.priority }}</span></td>
+          <td><span class="badge">{{ t.status }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {% endif %}
-</div>
+</section>
 {% endblock %}

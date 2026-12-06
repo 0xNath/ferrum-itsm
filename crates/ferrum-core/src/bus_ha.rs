@@ -401,7 +401,7 @@ pub struct NatsEventBus {
     endpoint: BrokerEndpoint,
     subject: String,
     sender: broadcast::Sender<DomainEvent>,
-    outbound_tx: mpsc::UnboundedSender<Vec<u8>>,
+    outbound_tx: mpsc::Sender<Vec<u8>>,
 }
 
 impl std::fmt::Debug for NatsEventBus {
@@ -420,7 +420,7 @@ impl NatsEventBus {
         let endpoint = BrokerEndpoint::parse(url, 4222, &["tls", "natss"])?;
         let subject = format!("{}.domain", channel_prefix.trim_end_matches('.'));
         let (sender, _) = broadcast::channel(capacity.max(16));
-        let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
+        let (outbound_tx, outbound_rx) = mpsc::channel(capacity.max(64));
         let bus = Self {
             endpoint,
             subject,
@@ -454,7 +454,7 @@ impl NatsEventBus {
         format!("CONNECT {obj}\r\n")
     }
 
-    fn spawn_loop(&self, mut outbound_rx: mpsc::UnboundedReceiver<Vec<u8>>) {
+    fn spawn_loop(&self, mut outbound_rx: mpsc::Receiver<Vec<u8>>) {
         let endpoint = self.endpoint.clone();
         let subject = self.subject.clone();
         let sender = self.sender.clone();
@@ -557,8 +557,18 @@ impl EventBus for NatsEventBus {
                 );
                 frame.extend_from_slice(&payload);
                 frame.extend_from_slice(b"\r\n");
-                if self.outbound_tx.send(frame).is_err() {
-                    let _ = self.sender.send(event);
+                match self.outbound_tx.try_send(frame) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        warn!(
+                            subject = %self.subject,
+                            "NatsEventBus outbound queue full; dropping outbound frame and delivering locally only"
+                        );
+                        let _ = self.sender.send(event);
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        let _ = self.sender.send(event);
+                    }
                 }
             }
             Err(err) => {
@@ -644,17 +654,41 @@ impl EventBus for DynamicEventBus {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use chrono::Utc;
     use tokio::net::TcpListener;
     use uuid::Uuid;
 
     use super::*;
 
-    /// Spawns a lightweight in-process TCP RESP2 Pub/Sub broker supporting SUBSCRIBE and PUBLISH.
-    async fn spawn_mock_valkey_broker() -> std::net::SocketAddr {
+    struct MockBrokerControl {
+        addr: std::net::SocketAddr,
+        drop_subscribers: broadcast::Sender<()>,
+        sub_count: Arc<AtomicUsize>,
+    }
+
+    async fn wait_for_subs(sub_count: &AtomicUsize, target: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while sub_count.load(Ordering::SeqCst) < target {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {target} broker subscriptions (got {})",
+                sub_count.load(Ordering::SeqCst)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Spawns a lightweight in-process TCP RESP2 Pub/Sub broker supporting SUBSCRIBE, PUBLISH, and chaos disconnects.
+    async fn spawn_mock_valkey_broker() -> MockBrokerControl {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (fanout_tx, _) = broadcast::channel::<(String, Vec<u8>)>(64);
+        let (drop_tx, _) = broadcast::channel::<()>(16);
+        let drop_tx_bg = drop_tx.clone();
+        let sub_count = Arc::new(AtomicUsize::new(0));
+        let sub_count_bg = Arc::clone(&sub_count);
 
         tokio::spawn(async move {
             loop {
@@ -663,6 +697,8 @@ mod tests {
                 };
                 let tx = fanout_tx.clone();
                 let mut rx = fanout_tx.subscribe();
+                let mut drop_rx = drop_tx_bg.subscribe();
+                let sub_count_conn = Arc::clone(&sub_count_bg);
                 tokio::spawn(async move {
                     let (r, mut w) = tokio::io::split(stream);
                     let mut reader = BufReader::new(r);
@@ -671,6 +707,9 @@ mod tests {
                     loop {
                         if let Some(ref ch) = subscribed_channel {
                             tokio::select! {
+                                _ = drop_rx.recv() => {
+                                    break;
+                                }
                                 recv = rx.recv() => {
                                     if let Ok((msg_ch, payload)) = recv
                                         && &msg_ch == ch
@@ -717,6 +756,7 @@ mod tests {
                                         );
                                         let _ = w.write_all(ack.as_bytes()).await;
                                         let _ = w.flush().await;
+                                        sub_count_conn.fetch_add(1, Ordering::SeqCst);
                                     }
                                 }
                                 "PUBLISH" if items.len() >= 3 => {
@@ -742,14 +782,22 @@ mod tests {
             }
         });
 
-        addr
+        MockBrokerControl {
+            addr,
+            drop_subscribers: drop_tx,
+            sub_count,
+        }
     }
 
-    /// Spawns a lightweight in-process TCP NATS broker supporting INFO, CONNECT, SUB, PING/PONG, and PUB.
-    async fn spawn_mock_nats_broker() -> std::net::SocketAddr {
+    /// Spawns a lightweight in-process TCP NATS broker supporting INFO, CONNECT, SUB, PING/PONG, PUB, and chaos disconnects.
+    async fn spawn_mock_nats_broker() -> MockBrokerControl {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (fanout_tx, _) = broadcast::channel::<(String, Vec<u8>)>(64);
+        let (drop_tx, _) = broadcast::channel::<()>(16);
+        let drop_tx_bg = drop_tx.clone();
+        let sub_count = Arc::new(AtomicUsize::new(0));
+        let sub_count_bg = Arc::clone(&sub_count);
 
         tokio::spawn(async move {
             loop {
@@ -758,6 +806,8 @@ mod tests {
                 };
                 let tx = fanout_tx.clone();
                 let mut rx = fanout_tx.subscribe();
+                let mut drop_rx = drop_tx_bg.subscribe();
+                let sub_count_conn = Arc::clone(&sub_count_bg);
                 tokio::spawn(async move {
                     let (r, mut w) = tokio::io::split(stream);
                     let mut reader = BufReader::new(r);
@@ -770,6 +820,9 @@ mod tests {
                     let mut line = String::new();
                     loop {
                         tokio::select! {
+                            _ = drop_rx.recv(), if subscribed_subject.is_some() => {
+                                break;
+                            }
                             recv = rx.recv(), if subscribed_subject.is_some() => {
                                 if let Ok((subj, payload)) = recv
                                     && subscribed_subject.as_deref() == Some(subj.as_str())
@@ -792,6 +845,7 @@ mod tests {
                                         if let Some(rest) = trimmed.strip_prefix("SUB ") {
                                             if let Some(subj) = rest.split_whitespace().next() {
                                                 subscribed_subject = Some(subj.to_string());
+                                                sub_count_conn.fetch_add(1, Ordering::SeqCst);
                                             }
                                         } else if let Some(rest) = trimmed.strip_prefix("PUB ") {
                                             let parts: Vec<&str> = rest.split_whitespace().collect();
@@ -822,20 +876,23 @@ mod tests {
             }
         });
 
-        addr
+        MockBrokerControl {
+            addr,
+            drop_subscribers: drop_tx,
+            sub_count,
+        }
     }
 
     #[tokio::test]
     async fn valkey_event_bus_cross_node_fanout() {
-        let addr = spawn_mock_valkey_broker().await;
-        let url = format!("valkey://{addr}");
+        let broker = spawn_mock_valkey_broker().await;
+        let url = format!("valkey://{}", broker.addr);
 
         let node_a = ValkeyEventBus::new(&url, "ferrum.ha", 64).unwrap();
         let node_b = ValkeyEventBus::new(&url, "ferrum.ha", 64).unwrap();
         let mut rx_b = node_b.subscribe();
 
-        // Give both background subscribers a brief moment to complete SUBSCRIBE handshake.
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        wait_for_subs(&broker.sub_count, 2).await;
 
         let tid = Uuid::new_v4();
         node_a
@@ -866,14 +923,14 @@ mod tests {
 
     #[tokio::test]
     async fn nats_event_bus_cross_node_fanout() {
-        let addr = spawn_mock_nats_broker().await;
-        let url = format!("nats://{addr}");
+        let broker = spawn_mock_nats_broker().await;
+        let url = format!("nats://{}", broker.addr);
 
         let node_a = NatsEventBus::new(&url, "ferrum.ha", 64).unwrap();
         let node_b = NatsEventBus::new(&url, "ferrum.ha", 64).unwrap();
         let mut rx_b = node_b.subscribe();
 
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        wait_for_subs(&broker.sub_count, 2).await;
 
         let sid = Uuid::new_v4();
         node_a
@@ -901,5 +958,155 @@ mod tests {
             }
             other => panic!("unexpected event: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn valkey_event_bus_recovers_after_broker_disconnect() {
+        let broker = spawn_mock_valkey_broker().await;
+        let url = format!("valkey://{}", broker.addr);
+
+        let node_a = ValkeyEventBus::new(&url, "ferrum.chaos", 64).unwrap();
+        let node_b = ValkeyEventBus::new(&url, "ferrum.chaos", 64).unwrap();
+        let mut rx_b = node_b.subscribe();
+
+        wait_for_subs(&broker.sub_count, 2).await;
+
+        let tid_before = Uuid::new_v4();
+        node_a
+            .publish(DomainEvent::TicketCreated {
+                ticket_id: tid_before,
+                entity_path: "/root/".into(),
+                title: "Before Valkey disconnect".into(),
+                priority: "Medium".into(),
+                occurred_at: Utc::now(),
+            })
+            .await;
+        let ev1 = tokio::time::timeout(Duration::from_secs(3), rx_b.recv())
+            .await
+            .expect("timeout waiting for initial Valkey event")
+            .expect("broadcast recv");
+        assert!(matches!(
+            ev1,
+            DomainEvent::TicketCreated { ticket_id, .. } if ticket_id == tid_before
+        ));
+
+        // Forcibly drop subscriber TCP connections from broker side and verify auto-reconnect.
+        let subs_before = broker.sub_count.load(Ordering::SeqCst);
+        let _ = broker.drop_subscribers.send(());
+        wait_for_subs(&broker.sub_count, subs_before + 2).await;
+
+        let tid_after = Uuid::new_v4();
+        node_a
+            .publish(DomainEvent::TicketCreated {
+                ticket_id: tid_after,
+                entity_path: "/root/".into(),
+                title: "After Valkey reconnect".into(),
+                priority: "High".into(),
+                occurred_at: Utc::now(),
+            })
+            .await;
+        let ev2 = tokio::time::timeout(Duration::from_secs(3), rx_b.recv())
+            .await
+            .expect("timeout waiting for post-reconnect Valkey event")
+            .expect("broadcast recv");
+        match ev2 {
+            DomainEvent::TicketCreated {
+                ticket_id, title, ..
+            } => {
+                assert_eq!(ticket_id, tid_after);
+                assert_eq!(title, "After Valkey reconnect");
+            }
+            other => panic!("unexpected event after Valkey reconnect: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn nats_event_bus_recovers_after_broker_disconnect() {
+        let broker = spawn_mock_nats_broker().await;
+        let url = format!("nats://{}", broker.addr);
+
+        let node_a = NatsEventBus::new(&url, "ferrum.chaos", 64).unwrap();
+        let node_b = NatsEventBus::new(&url, "ferrum.chaos", 64).unwrap();
+        let mut rx_b = node_b.subscribe();
+
+        wait_for_subs(&broker.sub_count, 2).await;
+
+        let sid_before = Uuid::new_v4();
+        node_a
+            .publish(DomainEvent::VaultSecretCreated {
+                secret_id: sid_before,
+                entity_path: "/root/".into(),
+                require_second_approver: false,
+                occurred_at: Utc::now(),
+            })
+            .await;
+        let ev1 = tokio::time::timeout(Duration::from_secs(3), rx_b.recv())
+            .await
+            .expect("timeout waiting for initial NATS event")
+            .expect("broadcast recv");
+        assert!(matches!(
+            ev1,
+            DomainEvent::VaultSecretCreated { secret_id, .. } if secret_id == sid_before
+        ));
+
+        // Forcibly drop broker TCP connections and verify automatic reconnect + re-SUB.
+        let subs_before = broker.sub_count.load(Ordering::SeqCst);
+        let _ = broker.drop_subscribers.send(());
+        wait_for_subs(&broker.sub_count, subs_before + 2).await;
+
+        let sid_after = Uuid::new_v4();
+        node_a
+            .publish(DomainEvent::VaultSecretCreated {
+                secret_id: sid_after,
+                entity_path: "/root/".into(),
+                require_second_approver: true,
+                occurred_at: Utc::now(),
+            })
+            .await;
+        let ev2 = tokio::time::timeout(Duration::from_secs(3), rx_b.recv())
+            .await
+            .expect("timeout waiting for post-reconnect NATS event")
+            .expect("broadcast recv");
+        match ev2 {
+            DomainEvent::VaultSecretCreated {
+                secret_id,
+                require_second_approver,
+                ..
+            } => {
+                assert_eq!(secret_id, sid_after);
+                assert!(require_second_approver);
+            }
+            other => panic!("unexpected event after NATS reconnect: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn nats_event_bus_bounded_queue_drops_instead_of_blocking_when_broker_down() {
+        // Bind then drop an ephemeral port so connect attempts fail immediately.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let bus = NatsEventBus::new(&format!("nats://{closed_addr}"), "ferrum.oom", 64).unwrap();
+        let mut rx = bus.subscribe();
+
+        // Publish more than the bounded queue capacity (64) without any connected broker.
+        for i in 0..100 {
+            bus.publish(DomainEvent::TicketCreated {
+                ticket_id: Uuid::new_v4(),
+                entity_path: "/root/".into(),
+                title: format!("Storm event {i}"),
+                priority: "Low".into(),
+                occurred_at: Utc::now(),
+            })
+            .await;
+        }
+
+        // Overflowed frames must have fallen back to local delivery without blocking or OOM.
+        let fallback_ev = tokio::time::timeout(Duration::from_millis(500), rx.recv())
+            .await
+            .expect("expected local fallback delivery on queue saturation")
+            .expect("broadcast recv");
+        assert!(matches!(fallback_ev, DomainEvent::TicketCreated { .. }));
     }
 }

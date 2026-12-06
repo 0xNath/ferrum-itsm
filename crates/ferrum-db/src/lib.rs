@@ -61,6 +61,15 @@ impl Database {
             Self::Postgres(p) => p.ping().await,
         }
     }
+
+    pub async fn sqlite_backup_to(&self, dest: &std::path::Path) -> Result<(), DbError> {
+        match self {
+            Self::Sqlite(s) => s.backup_to(dest).await,
+            Self::Postgres(_) => Err(DbError::Integrity(
+                "sqlite_backup_to requires SQLite backend (use pg_dump for PostgreSQL)".into(),
+            )),
+        }
+    }
 }
 
 #[async_trait]

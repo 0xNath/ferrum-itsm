@@ -27,6 +27,17 @@ use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+fn require_anywhere(ctx: &AuthorizedContext, permission: Permission) -> Result<(), VaultError> {
+    if ctx.can_anywhere(permission) {
+        Ok(())
+    } else {
+        Err(VaultError::Authz(AuthzError::Forbidden {
+            permission,
+            entity_path: "/root/".into(),
+        }))
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum VaultError {
     #[error("authorization denied: {0}")]
@@ -338,6 +349,7 @@ where
         ctx: &AuthorizedContext,
         secret_id: Uuid,
     ) -> Result<VaultSecretSummary, VaultError> {
+        require_anywhere(ctx, Permission::VaultApprove)?;
         let rec = self
             .repo
             .get_vault_secret(secret_id)
@@ -413,6 +425,7 @@ where
         ctx: &AuthorizedContext,
         secret_id: Uuid,
     ) -> Result<RevealedSecret, VaultError> {
+        require_anywhere(ctx, Permission::VaultRead)?;
         let rec = self
             .repo
             .get_vault_secret(secret_id)

@@ -56,6 +56,13 @@ pub struct ServerConfig {
     pub bind: String,
     #[serde(default = "default_cookie_secure")]
     pub cookie_secure: bool,
+    /// Tracing output format: `"pretty"` (default) or `"json"` (SIEM/log-aggregator friendly).
+    #[serde(default = "default_log_format")]
+    pub log_format: String,
+    /// Enables gzip/brotli compression for dynamic HTTP responses (defaults to `false` to protect
+    /// authenticated HTML/API responses against BREACH; embedded `/static/*` assets are always compressed).
+    #[serde(default)]
+    pub compression: bool,
 }
 
 impl Default for ServerConfig {
@@ -63,6 +70,8 @@ impl Default for ServerConfig {
         Self {
             bind: default_bind(),
             cookie_secure: default_cookie_secure(),
+            log_format: default_log_format(),
+            compression: false,
         }
     }
 }
@@ -507,6 +516,12 @@ impl AppConfig {
         if let Ok(secure) = std::env::var("FERRUM_COOKIE_SECURE") {
             cfg.server.cookie_secure = matches!(secure.as_str(), "1" | "true" | "yes");
         }
+        if let Ok(fmt) = std::env::var("FERRUM_LOG_FORMAT") {
+            cfg.server.log_format = fmt;
+        }
+        if let Ok(comp) = std::env::var("FERRUM_COMPRESSION") {
+            cfg.server.compression = matches!(comp.as_str(), "1" | "true" | "yes");
+        }
         if let Ok(path) = std::env::var("FERRUM_STORAGE_PATH") {
             cfg.storage.local_path = path;
         }
@@ -538,6 +553,12 @@ impl AppConfig {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if !matches!(self.server.log_format.as_str(), "pretty" | "json") {
+            return Err(ConfigError::Validation(format!(
+                "unsupported server.log_format '{}'; expected pretty or json",
+                self.server.log_format
+            )));
+        }
         if self.security.session_secret.len() < 16 {
             return Err(ConfigError::Validation(
                 "security.session_secret must be at least 16 characters".into(),
@@ -760,13 +781,21 @@ impl AppConfig {
             ));
         }
         if let Some(ep) = &self.ai.cloud_endpoint {
-            let is_loopback = ep.starts_with("http://127.0.0.1")
-                || ep.starts_with("http://localhost")
-                || ep.starts_with("http://[::1]");
-            if !ep.starts_with("https://") && !is_loopback {
+            let parsed = url::Url::parse(ep).map_err(|e| {
+                ConfigError::Validation(format!("invalid ai.cloud_endpoint '{ep}': {e}"))
+            })?;
+            let host = parsed.host_str().ok_or_else(|| {
+                ConfigError::Validation("ai.cloud_endpoint must include a host".into())
+            })?;
+            if parsed.scheme() != "https" {
                 return Err(ConfigError::Validation(
-                    "ai.cloud_endpoint must use https:// for non-loopback hosts".into(),
+                    "ai.cloud_endpoint must use https://".into(),
                 ));
+            }
+            if crate::ssrf::is_disallowed_host(host) {
+                return Err(ConfigError::Validation(format!(
+                    "ai.cloud_endpoint host '{host}' is blocked by SSRF guard"
+                )));
             }
         }
         if self.ai.default_monthly_budget_usd < 0.0 || self.ai.default_monthly_token_limit <= 0 {
@@ -801,6 +830,82 @@ impl AppConfig {
         }
         Ok(())
     }
+
+    /// Return non-fatal production security warnings (insecure defaults, disabled
+    /// TLS/SSRF guards, or placeholder secrets). Used by `--check --strict` and
+    /// server startup logging.
+    pub fn security_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+
+        if looks_like_dev_secret(&self.security.session_secret) {
+            warnings.push(
+                "security.session_secret uses a default or placeholder value; set a unique >= 32-char secret via FERRUM_SESSION_SECRET"
+                    .into(),
+            );
+        }
+
+        if self.modules.vault && looks_like_dev_secret(&self.vault.master_key) {
+            warnings.push(
+                "vault.master_key uses a default or placeholder value while modules.vault is enabled; set a unique >= 32-char key via FERRUM_VAULT_MASTER_KEY"
+                    .into(),
+            );
+        }
+
+        if !self.server.cookie_secure && !is_loopback_bind(&self.server.bind) {
+            warnings.push(format!(
+                "server.cookie_secure is false while server.bind ('{}') is non-loopback; enable cookie_secure = true behind TLS",
+                self.server.bind
+            ));
+        }
+
+        if self.security.allow_private_webhooks_dev {
+            warnings.push(
+                "security.allow_private_webhooks_dev is true; disable in production to enforce webhook SSRF protection"
+                    .into(),
+            );
+        }
+
+        if self.event_bus.backend != "memory" && !self.event_bus.tls_required {
+            warnings.push(format!(
+                "event_bus.tls_required is false for '{}' event bus backend; enable TLS in production",
+                self.event_bus.backend
+            ));
+        }
+
+        warnings
+    }
+}
+
+fn looks_like_dev_secret(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    lower.starts_with("dev-")
+        || lower.starts_with("ferrum-dev-")
+        || lower.contains("change-this")
+        || lower.contains("changeme")
+        || lower.contains("change-me")
+        || lower.contains("change-in-production")
+}
+
+fn is_loopback_bind(bind: &str) -> bool {
+    let trimmed = bind.trim();
+    let host = if let Some(rest) = trimmed.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((ipv6, _)) => ipv6,
+            None => trimmed,
+        }
+    } else if let Some((h, port)) = trimmed.rsplit_once(':') {
+        if !h.contains(':') && port.chars().all(|c| c.is_ascii_digit()) {
+            h
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
 }
 
 fn default_bind() -> String {
@@ -809,6 +914,10 @@ fn default_bind() -> String {
 
 fn default_cookie_secure() -> bool {
     false
+}
+
+fn default_log_format() -> String {
+    "pretty".to_string()
 }
 
 fn default_database_url() -> String {
@@ -962,5 +1071,158 @@ mod tests {
 
         cfg.event_bus.url = Some("nats://127.0.0.1:4222".into());
         assert!(cfg.validate().is_ok());
+    }
+
+    fn hardened_prod_config() -> AppConfig {
+        let mut cfg = AppConfig::default();
+        cfg.server.bind = "0.0.0.0:8080".into();
+        cfg.server.cookie_secure = true;
+        cfg.security.session_secret = "9f3a7b2c4d8e1f0a6b5c4d3e2f1a0b9c8d7e6f5a".into();
+        cfg.security.allow_private_webhooks_dev = false;
+        cfg.modules.vault = true;
+        cfg.vault.master_key = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".into();
+        cfg.event_bus.backend = "valkey".into();
+        cfg.event_bus.url = Some("valkeys://valkey.prod.internal:6379".into());
+        cfg.event_bus.tls_required = true;
+        cfg
+    }
+
+    #[test]
+    fn hardened_production_config_has_zero_security_warnings() {
+        let cfg = hardened_prod_config();
+        assert!(cfg.validate().is_ok());
+        assert!(
+            cfg.security_warnings().is_empty(),
+            "unexpected warnings: {:?}",
+            cfg.security_warnings()
+        );
+    }
+
+    #[test]
+    fn security_warnings_detect_dev_session_secret() {
+        for bad in [
+            "dev-session-secret-0123456789abcdef",
+            "change-this-to-a-long-random-secret",
+            "please-ChangeMe-in-production-123456",
+            "ferrum-dev-change-me-in-production-32bytes",
+        ] {
+            let mut cfg = hardened_prod_config();
+            cfg.security.session_secret = bad.into();
+            let warnings = cfg.security_warnings();
+            assert_eq!(warnings.len(), 1, "expected 1 warning for '{bad}'");
+            assert!(warnings[0].contains("security.session_secret"));
+        }
+    }
+
+    #[test]
+    fn security_warnings_detect_dev_vault_master_key_only_when_vault_enabled() {
+        let mut cfg = hardened_prod_config();
+        cfg.modules.vault = true;
+        cfg.vault.master_key = "dev-vault-key-0123456789abcdef0123456789".into();
+        let warnings = cfg.security_warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("vault.master_key"));
+
+        cfg.vault.master_key = "change-this-vault-master-key-0123456789".into();
+        assert_eq!(cfg.security_warnings().len(), 1);
+
+        cfg.vault.master_key = "super-ChangeMe-vault-key-0123456789abcd".into();
+        assert_eq!(cfg.security_warnings().len(), 1);
+
+        cfg.modules.vault = false;
+        assert!(cfg.security_warnings().is_empty());
+    }
+
+    #[test]
+    fn security_warnings_detect_insecure_cookie_on_non_loopback_bind() {
+        for non_loopback in ["0.0.0.0:8080", "[::]:8080", "192.168.1.50:8080"] {
+            let mut cfg = hardened_prod_config();
+            cfg.server.bind = non_loopback.into();
+            cfg.server.cookie_secure = false;
+            let warnings = cfg.security_warnings();
+            assert_eq!(
+                warnings.len(),
+                1,
+                "expected cookie_secure warning for bind '{non_loopback}'"
+            );
+            assert!(warnings[0].contains("server.cookie_secure"));
+        }
+
+        for loopback in ["127.0.0.1:8080", "localhost:8080", "[::1]:8080"] {
+            let mut cfg = hardened_prod_config();
+            cfg.server.bind = loopback.into();
+            cfg.server.cookie_secure = false;
+            assert!(
+                cfg.security_warnings().is_empty(),
+                "expected no cookie_secure warning for loopback bind '{loopback}'"
+            );
+        }
+    }
+
+    #[test]
+    fn security_warnings_detect_private_webhooks_dev_flag() {
+        let mut cfg = hardened_prod_config();
+        cfg.security.allow_private_webhooks_dev = true;
+        let warnings = cfg.security_warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("security.allow_private_webhooks_dev"));
+    }
+
+    #[test]
+    fn security_warnings_detect_disabled_event_bus_tls_for_ha_backends() {
+        let mut cfg = hardened_prod_config();
+        cfg.event_bus.backend = "nats".into();
+        cfg.event_bus.url = Some("nats://nats.prod.internal:4222".into());
+        cfg.event_bus.tls_required = false;
+        let warnings = cfg.security_warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("event_bus.tls_required"));
+
+        // Memory backend does not use network TLS.
+        cfg.event_bus.backend = "memory".into();
+        cfg.event_bus.url = None;
+        assert!(cfg.security_warnings().is_empty());
+    }
+
+    #[test]
+    fn server_log_format_validation_and_breach_safe_compression_default() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.server.log_format, "pretty");
+        assert!(!cfg.server.compression);
+        assert!(cfg.validate().is_ok());
+
+        cfg.server.log_format = "json".into();
+        assert!(cfg.validate().is_ok());
+
+        cfg.server.log_format = "xml".into();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn ai_cloud_endpoint_validation_blocks_prefix_spoofing_and_ssrf() {
+        for bad in [
+            "http://api.openai.com",
+            "http://localhost.attacker.example",
+            "http://127.0.0.1.attacker.example",
+            "http://127.0.0.1:8080",
+            "https://127.0.0.1/v1",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.5/v1",
+            "https://localhost./v1",
+            "https://metadata.google.internal./v1",
+            "https://[::ffff:127.0.0.1]/v1",
+            "https://[64:ff9b::169.254.169.254]/v1",
+        ] {
+            let mut cfg = AppConfig::default();
+            cfg.ai.cloud_endpoint = Some(bad.into());
+            assert!(
+                cfg.validate().is_err(),
+                "ai.cloud_endpoint must reject SSRF / insecure URL '{bad}'"
+            );
+        }
+
+        let mut ok_cfg = AppConfig::default();
+        ok_cfg.ai.cloud_endpoint = Some("https://api.openai.com".into());
+        assert!(ok_cfg.validate().is_ok());
     }
 }

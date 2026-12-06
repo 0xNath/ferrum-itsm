@@ -1,16 +1,22 @@
 #![forbid(unsafe_code)]
 
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 
 use askama::Template;
 use axum::Json;
-use axum::extract::{Form, Path, Query, State};
-use axum::http::header::{CONTENT_TYPE, SET_COOKIE};
+use axum::extract::{ConnectInfo, Form, FromRequestParts, Path, Query, State};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RETRY_AFTER, SET_COOKIE,
+};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use chrono::Utc;
 use ferrum_cmdb::{CiItem, CiListFilter, ImpactedService};
-use ferrum_core::auth::verify_password;
+use ferrum_core::auth::{hash_password, verify_password};
 use ferrum_core::{AuditEntry, AuthorizedContext, Entity, HashChain, ModuleId, Permission};
 use ferrum_db::{AttachmentRecord, AttachmentRepo, AuditRepo, EntityRepo, UserRepo};
 use ferrum_tickets::{
@@ -21,31 +27,68 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::state::{AppState, SESSION_COOKIE_NAME, is_technician, landing_path};
+use crate::state::{AppState, is_technician, landing_path};
 
 const APP_CSS: &str = include_str!("../static/css/app.css");
 const APP_JS: &str = include_str!("../static/js/app.js");
 
-pub async fn static_css() -> Response {
+static APP_CSS_ETAG: LazyLock<String> = LazyLock::new(|| compute_etag(APP_CSS.as_bytes()));
+static APP_JS_ETAG: LazyLock<String> = LazyLock::new(|| compute_etag(APP_JS.as_bytes()));
+
+pub(crate) fn compute_etag(bytes: &[u8]) -> String {
+    let digest = ferrum_blobs::store::sha256_hex(bytes);
+    format!("\"{}\"", &digest[..32])
+}
+
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let Some(val) = headers.get(IF_NONE_MATCH).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    val.split(',').any(|candidate| {
+        let trimmed = candidate.trim();
+        trimmed == "*" || trimmed == etag || trimmed.strip_prefix("W/") == Some(etag)
+    })
+}
+
+pub(crate) fn serve_static_asset(
+    headers: &HeaderMap,
+    content_type: &'static str,
+    body: &'static str,
+    etag: &str,
+) -> Response {
+    let etag_val =
+        HeaderValue::from_str(etag).unwrap_or_else(|_| HeaderValue::from_static("\"0\""));
+    let cache_val = HeaderValue::from_static("public, max-age=3600");
+    if if_none_match_matches(headers, etag) {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [(ETAG, etag_val), (CACHE_CONTROL, cache_val)],
+        )
+            .into_response();
+    }
     (
-        [(
-            CONTENT_TYPE,
-            HeaderValue::from_static("text/css; charset=utf-8"),
-        )],
-        APP_CSS,
+        StatusCode::OK,
+        [
+            (CONTENT_TYPE, HeaderValue::from_static(content_type)),
+            (ETAG, etag_val),
+            (CACHE_CONTROL, cache_val),
+        ],
+        body,
     )
         .into_response()
 }
 
-pub async fn static_js() -> Response {
-    (
-        [(
-            CONTENT_TYPE,
-            HeaderValue::from_static("application/javascript; charset=utf-8"),
-        )],
+pub async fn static_css(headers: HeaderMap) -> Response {
+    serve_static_asset(&headers, "text/css; charset=utf-8", APP_CSS, &APP_CSS_ETAG)
+}
+
+pub async fn static_js(headers: HeaderMap) -> Response {
+    serve_static_asset(
+        &headers,
+        "application/javascript; charset=utf-8",
         APP_JS,
+        &APP_JS_ETAG,
     )
-        .into_response()
 }
 
 pub async fn healthz() -> impl IntoResponse {
@@ -73,14 +116,21 @@ pub async fn readyz(State(state): State<AppState>) -> impl IntoResponse {
 
 pub async fn metrics(State(state): State<AppState>) -> Response {
     let reqs = state.http_requests_total.load(Ordering::Relaxed);
+    let resp_5xx = state.http_responses_5xx_total.load(Ordering::Relaxed);
     let ws = state.ws_connections_active.load(Ordering::Relaxed);
     let draining = if state.is_draining() { 1 } else { 0 };
     let ooo_ignored = state.mail_auto_replies_ignored.load(Ordering::Relaxed);
     let sg_redactions = state.secret_guard_redactions_total.load(Ordering::Relaxed);
-    let body = format!(
+    let auth_ok = state.auth_login_success_total.load(Ordering::Relaxed);
+    let auth_fail = state.auth_login_failures_total.load(Ordering::Relaxed);
+    let auth_limited = state.auth_rate_limited_total.load(Ordering::Relaxed);
+    let mut body = format!(
         "# HELP ferrum_http_requests_total Total HTTP requests served.\n\
          # TYPE ferrum_http_requests_total counter\n\
          ferrum_http_requests_total {reqs}\n\
+         # HELP ferrum_http_responses_5xx_total Total HTTP 5xx server error responses.\n\
+         # TYPE ferrum_http_responses_5xx_total counter\n\
+         ferrum_http_responses_5xx_total {resp_5xx}\n\
          # HELP ferrum_ws_connections_active Active WebSocket connections.\n\
          # TYPE ferrum_ws_connections_active gauge\n\
          ferrum_ws_connections_active {ws}\n\
@@ -93,12 +143,22 @@ pub async fn metrics(State(state): State<AppState>) -> Response {
          # HELP ferrum_secret_guard_redactions_total Sensitive items redacted by SecretGuard.\n\
          # TYPE ferrum_secret_guard_redactions_total counter\n\
          ferrum_secret_guard_redactions_total {sg_redactions}\n\
+         # HELP ferrum_auth_login_success_total Total successful local password logins.\n\
+         # TYPE ferrum_auth_login_success_total counter\n\
+         ferrum_auth_login_success_total {auth_ok}\n\
+         # HELP ferrum_auth_login_failures_total Total failed local password login attempts.\n\
+         # TYPE ferrum_auth_login_failures_total counter\n\
+         ferrum_auth_login_failures_total {auth_fail}\n\
+         # HELP ferrum_auth_rate_limited_total Total login attempts rejected by the rate limiter.\n\
+         # TYPE ferrum_auth_rate_limited_total counter\n\
+         ferrum_auth_rate_limited_total {auth_limited}\n\
          # HELP ferrum_build_info Build metadata.\n\
          # TYPE ferrum_build_info gauge\n\
          ferrum_build_info{{version=\"{}\",db=\"{}\"}} 1\n",
         env!("CARGO_PKG_VERSION"),
         state.db.backend_name()
     );
+    body.push_str(&state.http_latency.render_prometheus());
     (
         [(
             CONTENT_TYPE,
@@ -245,14 +305,38 @@ pub async fn login_page(State(state): State<AppState>) -> Response {
     })
 }
 
+/// Extracts the peer IP from `ConnectInfo<SocketAddr>` when present (e.g. production server
+/// using `into_make_service_with_connect_info`), falling back to `None` in unit/integration
+/// routers that serve without `ConnectInfo`. Never trusts spoofable `X-Forwarded-For` headers.
+pub struct OptionalClientIp(pub Option<IpAddr>);
+
+impl<S> FromRequestParts<S> for OptionalClientIp
+where
+    S: Send + Sync,
+{
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let ip = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ci| ci.0.ip());
+        Ok(Self(ip))
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct LoginForm {
     pub username: String,
     pub password: String,
 }
 
-pub async fn login_submit(State(state): State<AppState>, Form(form): Form<LoginForm>) -> Response {
-    match authenticate_credentials(&state, &form.username, &form.password).await {
+pub async fn login_submit(
+    State(state): State<AppState>,
+    OptionalClientIp(client_ip): OptionalClientIp,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    match authenticate_credentials(&state, client_ip, &form.username, &form.password).await {
         Ok((cookie, user_id)) => {
             let landing = match state.db.list_role_assignments(user_id).await {
                 Ok(assignments) => {
@@ -266,7 +350,21 @@ pub async fn login_submit(State(state): State<AppState>, Form(form): Form<LoginF
             }
             resp
         }
-        Err(_) => (
+        Err(AuthFailure::RateLimited(retry_after)) => {
+            let mut resp = (
+                StatusCode::TOO_MANY_REQUESTS,
+                render_template(&LoginTemplate {
+                    error: "Too many failed login attempts. Please try again later.".into(),
+                    oidc_enabled: state.oidc_enabled(),
+                }),
+            )
+                .into_response();
+            if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
+                resp.headers_mut().insert(RETRY_AFTER, val);
+            }
+            resp
+        }
+        Err(AuthFailure::InvalidCredentials) => (
             StatusCode::UNAUTHORIZED,
             render_template(&LoginTemplate {
                 error: "Invalid username or password".into(),
@@ -277,9 +375,9 @@ pub async fn login_submit(State(state): State<AppState>, Form(form): Form<LoginF
     }
 }
 
-pub async fn logout_submit() -> Response {
+pub async fn logout_submit(State(state): State<AppState>) -> Response {
     let mut resp = Redirect::to("/login").into_response();
-    let clear = format!("{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
+    let clear = state.clear_session_cookie();
     if let Ok(val) = HeaderValue::from_str(&clear) {
         resp.headers_mut().insert(SET_COOKIE, val);
     }
@@ -449,6 +547,9 @@ pub async fn tickets_rows(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    if !is_technician(&ctx) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let req = match params.to_request() {
         Ok(r) => r,
         Err(msg) => return bad_request(&msg),
@@ -697,6 +798,9 @@ pub async fn tickets_create_form(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    if !is_technician(&ctx) {
+        return (StatusCode::FORBIDDEN, "technician role required").into_response();
+    }
     let entity_path = state
         .db
         .get_entity(form.entity_id)
@@ -824,6 +928,9 @@ pub async fn ticket_status_form(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    if !is_technician(&ctx) {
+        return (StatusCode::FORBIDDEN, "technician role required").into_response();
+    }
     let Some(status) = TicketStatus::parse(&form.status) else {
         return (StatusCode::BAD_REQUEST, "invalid status").into_response();
     };
@@ -848,6 +955,9 @@ pub async fn ticket_followup_form(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    if !is_technician(&ctx) {
+        return (StatusCode::FORBIDDEN, "technician role required").into_response();
+    }
     let ticket = match state.tickets.get_ticket(&ctx, id).await {
         Ok(t) => t,
         Err(err) => return ticket_err_response(err),
@@ -875,12 +985,26 @@ pub async fn audit_page(State(state): State<AppState>, headers: HeaderMap) -> Re
     if !ctx.can_anywhere(Permission::AuditRead) {
         return (StatusCode::FORBIDDEN, "audit:read permission required").into_response();
     }
-    let entities = state.db.list_entities().await.unwrap_or_default();
-    let entries = state.db.list_audit_entries().await.unwrap_or_default();
-    let (chain_valid, chain_error) = match HashChain::verify(&entries) {
+    let entities: Vec<Entity> = state
+        .db
+        .list_entities()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| ctx.can(Permission::AuditRead, &e.path))
+        .collect();
+    let all_entries = state.db.list_audit_entries().await.unwrap_or_default();
+    let (chain_valid, chain_error) = match HashChain::verify(&all_entries) {
         Ok(()) => (true, String::new()),
         Err(e) => (false, e.to_string()),
     };
+    let entries: Vec<AuditEntry> = all_entries
+        .into_iter()
+        .filter(|entry| {
+            ferrum_core::EntityPath::parse(&entry.entity_path)
+                .is_ok_and(|p| ctx.can(Permission::AuditRead, &p))
+        })
+        .collect();
     render_template(&AuditTemplate {
         chain_valid,
         chain_error,
@@ -897,8 +1021,12 @@ pub struct ApiLoginReq {
     pub password: String,
 }
 
-pub async fn api_login(State(state): State<AppState>, Json(req): Json<ApiLoginReq>) -> Response {
-    match authenticate_credentials(&state, &req.username, &req.password).await {
+pub async fn api_login(
+    State(state): State<AppState>,
+    OptionalClientIp(client_ip): OptionalClientIp,
+    Json(req): Json<ApiLoginReq>,
+) -> Response {
+    match authenticate_credentials(&state, client_ip, &req.username, &req.password).await {
         Ok((cookie, _)) => {
             let mut resp = (
                 StatusCode::OK,
@@ -910,7 +1038,21 @@ pub async fn api_login(State(state): State<AppState>, Json(req): Json<ApiLoginRe
             }
             resp
         }
-        Err(_) => (
+        Err(AuthFailure::RateLimited(retry_after)) => {
+            let mut resp = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "error": "too_many_requests",
+                    "retry_after_secs": retry_after
+                })),
+            )
+                .into_response();
+            if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
+                resp.headers_mut().insert(RETRY_AFTER, val);
+            }
+            resp
+        }
+        Err(AuthFailure::InvalidCredentials) => (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "invalid_credentials" })),
         )
@@ -1172,25 +1314,81 @@ pub async fn api_verify_audit(State(state): State<AppState>, headers: HeaderMap)
     }
 }
 
+static DUMMY_PASSWORD_HASH: LazyLock<String> =
+    LazyLock::new(|| hash_password("ferrum-dummy-timing-shield-password").unwrap_or_default());
+
+async fn verify_password_blocking(password: String, hash: String) -> bool {
+    tokio::task::spawn_blocking(move || verify_password(&password, &hash).unwrap_or(false))
+        .await
+        .unwrap_or(false)
+}
+
+enum AuthFailure {
+    InvalidCredentials,
+    RateLimited(u64),
+}
+
 async fn authenticate_credentials(
     state: &AppState,
+    client_ip: Option<IpAddr>,
     username: &str,
     password: &str,
-) -> Result<(String, Uuid), ()> {
-    let user = state
-        .db
-        .get_user_by_username(username)
-        .await
-        .map_err(|_| ())?
-        .ok_or(())?;
-    if !user.active {
-        return Err(());
+) -> Result<(String, Uuid), AuthFailure> {
+    let ip_key = client_ip.map(|ip| ip.to_string());
+    if let Some(ref ip) = ip_key
+        && let Err(retry_after) = state.ip_login_limiter.check(ip)
+    {
+        state
+            .auth_rate_limited_total
+            .fetch_add(1, Ordering::Relaxed);
+        return Err(AuthFailure::RateLimited(retry_after));
     }
-    let valid = verify_password(password, &user.password_hash).map_err(|_| ())?;
+    if let Err(retry_after) = state.login_limiter.check(username) {
+        state
+            .auth_rate_limited_total
+            .fetch_add(1, Ordering::Relaxed);
+        return Err(AuthFailure::RateLimited(retry_after));
+    }
+    let record_failure = || {
+        state.login_limiter.record_failure(username);
+        if let Some(ref ip) = ip_key {
+            state.ip_login_limiter.record_failure(ip);
+        }
+        state
+            .auth_login_failures_total
+            .fetch_add(1, Ordering::Relaxed);
+    };
+    let user = match state.db.get_user_by_username(username).await {
+        Ok(Some(u)) if u.active => u,
+        _ => {
+            // Execute dummy Argon2id verification on a blocking thread to prevent
+            // username-existence timing oracles without stalling Tokio workers.
+            let _ =
+                verify_password_blocking(password.to_string(), DUMMY_PASSWORD_HASH.clone()).await;
+            record_failure();
+            return Err(AuthFailure::InvalidCredentials);
+        }
+    };
+    let valid = verify_password_blocking(password.to_string(), user.password_hash.clone()).await;
     if !valid {
-        return Err(());
+        record_failure();
+        return Err(AuthFailure::InvalidCredentials);
     }
-    let token = state.sign_session(user.id).map_err(|_| ())?;
+    // Clear per-username failures on success; intentionally retain per-IP sliding window
+    // so an attacker cannot reset their spray quota by logging into a decoy account.
+    state.login_limiter.clear(username);
+    let token = match state.sign_session(user.id) {
+        Ok(t) => t,
+        Err(_) => {
+            state
+                .auth_login_failures_total
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(AuthFailure::InvalidCredentials);
+        }
+    };
+    state
+        .auth_login_success_total
+        .fetch_add(1, Ordering::Relaxed);
     Ok((state.build_session_cookie(&token), user.id))
 }
 

@@ -1,15 +1,32 @@
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ferrum_core::AuthzError;
+use ferrum_core::ssrf::{is_disallowed_host, is_loopback_host, resolve_public_addrs};
 use ferrum_db::DbError;
-use reqwest::Client;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
+
+#[derive(Debug, Default, Clone, Copy)]
+struct PublicDnsResolver;
+
+impl Resolve for PublicDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs = resolve_public_addrs(&host).await?;
+            let iter: Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum AiError {
@@ -85,16 +102,36 @@ impl OpenAiCompatProvider {
         is_local: bool,
     ) -> Result<Self, AiError> {
         let base_url = base_url.into().trim_end_matches('/').to_string();
-        let is_loopback = base_url.starts_with("http://127.0.0.1")
-            || base_url.starts_with("http://localhost")
-            || base_url.starts_with("http://[::1]");
-        if !base_url.starts_with("https://") && !is_loopback {
-            return Err(AiError::InvalidConfig(format!(
-                "OpenAI-compatible endpoint '{base_url}' must use https:// for non-loopback hosts"
-            )));
+        let parsed = Url::parse(&base_url).map_err(|e| {
+            AiError::InvalidConfig(format!(
+                "invalid OpenAI-compatible endpoint '{base_url}': {e}"
+            ))
+        })?;
+        let host = parsed.host_str().ok_or_else(|| {
+            AiError::InvalidConfig(format!("endpoint '{base_url}' is missing a host"))
+        })?;
+        match parsed.scheme() {
+            "https" => {
+                if !is_local && is_disallowed_host(host) {
+                    return Err(AiError::InvalidConfig(format!(
+                        "cloud AI endpoint host '{host}' is blocked by SSRF guard"
+                    )));
+                }
+            }
+            "http" if is_local && is_loopback_host(host) => {}
+            _ => {
+                return Err(AiError::InvalidConfig(format!(
+                    "OpenAI-compatible endpoint '{base_url}' must use https:// for non-loopback hosts"
+                )));
+            }
         }
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none());
+        if !is_local {
+            builder = builder.dns_resolver(Arc::new(PublicDnsResolver));
+        }
+        let client = builder
             .build()
             .map_err(|e| AiError::InvalidConfig(e.to_string()))?;
         let (cost_per_1k_prompt, cost_per_1k_completion) = if is_local {
@@ -403,5 +440,44 @@ mod tests {
             )
             .is_ok()
         );
+        // Prefix-match spoofing over plaintext HTTP must be rejected even for local providers.
+        assert!(
+            OpenAiCompatProvider::new(
+                "ollama",
+                "http://localhost.attacker.example",
+                "llama3.2:3b",
+                None,
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            OpenAiCompatProvider::new(
+                "ollama",
+                "http://127.0.0.1.attacker.example",
+                "llama3.2:3b",
+                None,
+                true
+            )
+            .is_err()
+        );
+        // Cloud providers must NEVER target loopback, private, link-local, or internal hosts.
+        for bad_cloud in [
+            "http://127.0.0.1:11434",
+            "https://127.0.0.1/v1",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.10/v1",
+            "https://metadata.google.internal./v1",
+            "https://localhost./v1",
+            "https://[::ffff:127.0.0.1]/v1",
+            "https://[::127.0.0.1]/v1",
+            "https://[64:ff9b::169.254.169.254]/v1",
+            "https://240.0.0.1/v1",
+        ] {
+            assert!(
+                OpenAiCompatProvider::new("cloud", bad_cloud, "gpt-4o", None, false).is_err(),
+                "cloud provider must reject SSRF target {bad_cloud}"
+            );
+        }
     }
 }

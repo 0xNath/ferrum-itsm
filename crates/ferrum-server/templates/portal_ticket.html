@@ -8,29 +8,32 @@
 {% endif %}
 {% endblock %}
 {% block content %}
-<div>
-  <div class="card">
-    <h1 class="card-title">#{{ ticket.number }} - {{ ticket.title }}</h1>
-    <p>
+<div data-ws-room="ticket:{{ ticket.id }}" data-portal-view="true">
+  <section class="card" aria-labelledby="portal-ticket-heading">
+    <p class="muted"><a href="/portal">&larr; Back to my requests</a></p>
+    <h1 class="card-title" id="portal-ticket-heading">#{{ ticket.number }} - {{ ticket.title }}</h1>
+    <div class="ticket-meta-bar">
       <span class="badge">{{ card.status }}</span>
       <span class="badge {{ card.sla_class }}">{{ card.sla_label }}</span>
       <span class="muted">Opened {{ card.created }}</span>
-    </p>
-    <p>{{ ticket.description }}</p>
-    <p><a href="/portal">Back to my requests</a></p>
-  </div>
-
-  <div class="card">
-    <h2 class="card-title">Conversation</h2>
-    {% for f in followups %}
-    <div class="followup">
-      <div class="followup-meta"><strong>{{ f.author_name }}</strong> at {{ f.created_at }}</div>
-      <div>{{ f.body }}</div>
     </div>
-    {% endfor %}
-    {% if followups.is_empty() %}
-    <p class="muted">No reply yet.</p>
-    {% endif %}
+    <p class="ticket-description">{{ ticket.description }}</p>
+  </section>
+
+  <section class="card" aria-labelledby="portal-conversation-heading">
+    <h2 class="card-title" id="portal-conversation-heading">Conversation</h2>
+    <div id="ticket-followups-list" aria-live="polite">
+      {% if followups.is_empty() %}
+      <p class="muted">No reply yet.</p>
+      {% else %}
+      {% for f in followups %}
+      <div class="followup">
+        <div class="followup-meta"><strong>{{ f.author_name }}</strong> at {{ f.created_at }}</div>
+        <div>{{ f.body }}</div>
+      </div>
+      {% endfor %}
+      {% endif %}
+    </div>
     <form method="post" action="/portal/tickets/{{ ticket.id }}/reply">
       <div class="form-group">
         <label class="form-label" for="body">Add a comment</label>
@@ -38,10 +41,10 @@
       </div>
       <button class="btn btn-primary" type="submit">Send</button>
     </form>
-  </div>
+  </section>
 
-  <div class="card">
-    <h2 class="card-title">Attachments</h2>
+  <section class="card" aria-labelledby="portal-attachments-heading">
+    <h2 class="card-title" id="portal-attachments-heading">Attachments</h2>
     {% if attachments.is_empty() %}
     <p class="muted">No attachments yet.</p>
     {% else %}
@@ -64,6 +67,6 @@
       </div>
       <button class="btn btn-primary" type="submit">Upload</button>
     </form>
-  </div>
+  </section>
 </div>
 {% endblock %}

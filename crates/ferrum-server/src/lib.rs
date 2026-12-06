@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod attachments;
+pub mod backup;
 pub mod cmdb;
 pub mod kb_ai;
 pub mod mail;
@@ -13,22 +14,75 @@ pub mod vault_siem;
 pub mod workflows;
 pub mod ws;
 
-use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::http::header::ACCEPT;
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::middleware as axum_mw;
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::json;
+use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::state::AppState;
 
+const NOT_FOUND_HTML: &str = "<!doctype html>\
+<html lang=\"en\">\
+<head>\
+<meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+<title>404 Not Found — Ferrum ITSM</title>\
+<link rel=\"stylesheet\" href=\"/static/css/app.css\">\
+</head>\
+<body>\
+<main class=\"container\">\
+<section class=\"card error-card\">\
+<h1>404 — Page Not Found</h1>\
+<p class=\"muted\">The requested resource could not be found.</p>\
+<div class=\"toolbar\">\
+<a class=\"btn btn-primary\" href=\"/\">Go Home</a>\
+<a class=\"btn btn-secondary\" href=\"/login\">Sign In</a>\
+</div>\
+</section>\
+</main>\
+</body>\
+</html>";
+
+async fn fallback_not_found(uri: Uri, headers: HeaderMap) -> Response {
+    let wants_json = uri.path().starts_with("/api/")
+        || headers
+            .get(ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("application/json"));
+    if wants_json {
+        (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found" }))).into_response()
+    } else {
+        (StatusCode::NOT_FOUND, Html(NOT_FOUND_HTML)).into_response()
+    }
+}
+
 pub fn build_router(state: AppState) -> Router {
-    Router::new()
-        // Static assets (embedded, zero CDN)
+    let max_body_bytes = state
+        .config
+        .storage
+        .max_upload_bytes
+        .saturating_add(1024 * 1024);
+
+    let compress_dynamic = state.config.server.compression;
+
+    let static_router = Router::new()
         .route("/static/css/app.css", get(routes::static_css))
         .route("/static/js/app.js", get(routes::static_js))
         .route(
             "/static/js/workflow-designer.js",
             get(workflows::static_workflow_designer_js),
         )
+        .layer(CompressionLayer::new());
+
+    let router = Router::new()
+        // Static assets (embedded, zero CDN, always gzip/br compressed)
+        .merge(static_router)
         // Operational
         .route("/healthz", get(routes::healthz))
         .route("/readyz", get(routes::readyz))
@@ -220,10 +274,19 @@ pub fn build_router(state: AppState) -> Router {
         )
         // Live WebSocket
         .route("/ws", get(ws::ws_handler))
+        .fallback(fallback_not_found)
+        .layer(DefaultBodyLimit::max(max_body_bytes))
+        .layer(axum_mw::from_fn(middleware::csrf_guard))
         .layer(axum_mw::from_fn_with_state(
             state.clone(),
             middleware::security_headers,
         ))
         .layer(TraceLayer::new_for_http())
-        .with_state(state)
+        .with_state(state);
+
+    if compress_dynamic {
+        router.layer(CompressionLayer::new())
+    } else {
+        router
+    }
 }

@@ -21,7 +21,7 @@
 </div>
 
 {% if let Some(err) = flash_error %}
-<div class="card alert-danger">
+<div class="alert alert-danger" role="alert">
   <strong>Vault notice:</strong> {{ err }}
 </div>
 {% endif %}
@@ -39,7 +39,7 @@
 
 {% if can_write %}
 <div class="card">
-  <h1 class="card-title">Create Ephemeral AEAD Secret (XChaCha20-Poly1305 + HKDF-SHA256)</h1>
+  <h2 class="card-title">Create Ephemeral AEAD Secret (XChaCha20-Poly1305 + HKDF-SHA256)</h2>
   <p class="muted">Secrets are encrypted with per-secret derived keys and AAD bound to <code>(secret_id, entity_path)</code>. Reveal is strictly POST-only and atomically burns ciphertext on first read.</p>
   <form method="post" action="/vault" class="form-grid">
     <div class="field">
@@ -79,63 +79,66 @@
 </div>
 {% endif %}
 
-<div class="card">
-  <h2 class="card-title">Vault Inventory &amp; Zero-Plaintext Rotation Tracker</h2>
-  <table class="table">
-    <thead>
-      <tr>
-        <th>Label</th>
-        <th>Entity</th>
-        <th>Custody Mode</th>
-        <th>Owner / 2nd Approver</th>
-        <th>Status</th>
-        <th>Rotation</th>
-        <th>Expires</th>
-        <th>Action</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% if secrets.is_empty() %}
-      <tr>
-        <td colspan="8" class="muted">No vault secrets recorded in your entity scope.</td>
-      </tr>
-      {% else %}
-      {% for s in secrets %}
-      <tr>
-        <td><strong>{{ s.label }}</strong></td>
-        <td class="mono">{{ s.entity_path }}</td>
-        <td>
-          {% if s.require_second_approver %}
-          <span class="badge badge-sovereign">2-Person Break-Glass</span>
-          {% else %}
-          <span class="badge badge-medium">Burn-After-Reading</span>
-          {% endif %}
-        </td>
-        <td class="muted">{{ s.owner_name }} / {{ s.approver_name }}</td>
-        <td><span class="badge {{ s.status_class }}">{{ s.status_label }}</span></td>
-        <td><span class="badge {{ s.rotation_class }}">{{ s.rotation_label }}</span></td>
-        <td class="mono muted">{{ s.expires_at }}</td>
-        <td>
-          <div class="inline-actions">
-            {% if s.can_approve %}
-            <form method="post" action="/vault/{{ s.id }}/approve">
-              <button class="btn btn-secondary" type="submit">Approve Break-Glass</button>
-            </form>
+<section class="card" aria-labelledby="vault-inventory-heading">
+  <h1 class="card-title" id="vault-inventory-heading">Vault Inventory &amp; Zero-Plaintext Rotation Tracker</h1>
+  <div class="table-wrap">
+    <table class="table">
+      <caption class="sr-only">Ephemeral vault secrets and rotation tracker</caption>
+      <thead>
+        <tr>
+          <th>Label</th>
+          <th>Entity</th>
+          <th>Custody Mode</th>
+          <th>Owner / 2nd Approver</th>
+          <th>Status</th>
+          <th>Rotation</th>
+          <th>Expires</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if secrets.is_empty() %}
+        <tr>
+          <td colspan="8" class="muted">No vault secrets recorded in your entity scope.</td>
+        </tr>
+        {% else %}
+        {% for s in secrets %}
+        <tr>
+          <td><strong>{{ s.label }}</strong></td>
+          <td class="mono">{{ s.entity_path }}</td>
+          <td>
+            {% if s.require_second_approver %}
+            <span class="badge badge-sovereign">2-Person Break-Glass</span>
+            {% else %}
+            <span class="badge badge-medium">Burn-After-Reading</span>
             {% endif %}
-            {% if s.can_reveal %}
-            <form method="post" action="/vault/{{ s.id }}/reveal">
-              <button class="btn btn-primary" type="submit">Reveal &amp; Burn</button>
-            </form>
-            {% endif %}
-            {% if !s.can_approve && !s.can_reveal %}
-            <span class="muted">—</span>
-            {% endif %}
-          </div>
-        </td>
-      </tr>
-      {% endfor %}
-      {% endif %}
-    </tbody>
-  </table>
-</div>
+          </td>
+          <td class="muted">{{ s.owner_name }} / {{ s.approver_name }}</td>
+          <td><span class="badge {{ s.status_class }}">{{ s.status_label }}</span></td>
+          <td><span class="badge {{ s.rotation_class }}">{{ s.rotation_label }}</span></td>
+          <td class="mono muted">{{ s.expires_at }}</td>
+          <td>
+            <div class="inline-actions">
+              {% if s.can_approve %}
+              <form method="post" action="/vault/{{ s.id }}/approve">
+                <button class="btn btn-secondary btn-sm" type="submit">Approve Break-Glass</button>
+              </form>
+              {% endif %}
+              {% if s.can_reveal %}
+              <form method="post" action="/vault/{{ s.id }}/reveal">
+                <button class="btn btn-primary btn-sm" type="submit">Reveal &amp; Burn</button>
+              </form>
+              {% endif %}
+              {% if !s.can_approve && !s.can_reveal %}
+              <span class="muted">—</span>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
 {% endblock %}

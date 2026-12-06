@@ -7,30 +7,70 @@
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <header class="navbar">
-    <a class="navbar-brand" href="/">Ferrum ITSM</a>
-    <nav class="navbar-nav">
+    <div class="navbar-head">
+      <a class="navbar-brand" href="/">
+        <span class="brand-mark" aria-hidden="true">F</span>
+        <span>Ferrum ITSM</span>
+      </a>
+      <button class="btn btn-ghost btn-sm navbar-toggle" type="button" id="nav-toggle" aria-expanded="false" aria-controls="navbar-menu" aria-label="Toggle navigation">Menu</button>
+    </div>
+    <nav class="navbar-nav" id="navbar-menu" aria-label="Primary navigation">
       {% block nav %}
       <a href="/tickets">Console</a>
-      <a href="/kb">Knowledge Base</a>
+      <a href="/kb">KB</a>
       <a href="/cmdb">CMDB</a>
       <a href="/workflows">Workflows</a>
       <a href="/forms">Forms</a>
       <a href="/projects">Projects</a>
-      <a href="/portal">Self-Service Portal</a>
+      <a href="/portal">Portal</a>
       <a href="/vault">Vault</a>
       <a href="/admin/siem">SIEM</a>
-      <a href="/admin/finops">FinOps AI</a>
-      <a href="/admin/audit">Entities &amp; Audit</a>
+      <a href="/admin/finops">FinOps</a>
+      <a href="/admin/audit">Audit</a>
       {% endblock %}
-      <form method="post" action="/logout">
-        <button class="btn btn-ghost" type="submit">Sign out</button>
-      </form>
+      <div class="navbar-actions">
+        <button class="btn btn-ghost btn-sm" type="button" id="theme-toggle" aria-label="Toggle color theme">Theme</button>
+        <form method="post" action="/logout">
+          <button class="btn btn-ghost btn-sm" type="submit">Sign out</button>
+        </form>
+      </div>
     </nav>
   </header>
-  <main class="container">
+  <main class="container" id="main-content">
     {% block content %}{% endblock %}
   </main>
+  <footer class="app-footer">
+    <div class="container app-footer-inner">
+      <span>Ferrum ITSM</span>
+      <span class="inline-actions">
+        <span class="muted">Press <kbd>/</kbd> to search</span>
+        <button class="btn btn-secondary btn-sm" type="button" id="shortcuts-trigger">Shortcuts (?)</button>
+      </span>
+    </div>
+  </footer>
+  <dialog class="shortcuts-dialog" id="shortcuts-dialog" aria-labelledby="shortcuts-title">
+    <div class="shortcuts-dialog-header">
+      <h2 class="card-title" id="shortcuts-title">Keyboard Shortcuts</h2>
+      <button class="btn btn-secondary btn-sm" type="button" id="shortcuts-close" aria-label="Close shortcuts dialog">Close</button>
+    </div>
+    <div class="shortcuts-grid">
+      <div class="shortcut-row"><span>Focus search</span><span><kbd>/</kbd></span></div>
+      <div class="shortcut-row"><span>Toggle shortcuts help</span><span><kbd>?</kbd></span></div>
+      <div class="shortcut-row"><span>Close dialog / blur search</span><span><kbd>Esc</kbd></span></div>
+      <div class="shortcut-row"><span>Go to Console</span><span><kbd>g</kbd> <kbd>t</kbd></span></div>
+      <div class="shortcut-row"><span>Go to Portal</span><span><kbd>g</kbd> <kbd>p</kbd></span></div>
+      <div class="shortcut-row"><span>Go to Knowledge Base</span><span><kbd>g</kbd> <kbd>k</kbd></span></div>
+      <div class="shortcut-row"><span>Go to CMDB</span><span><kbd>g</kbd> <kbd>c</kbd></span></div>
+      <div class="shortcut-row"><span>Go to Workflows</span><span><kbd>g</kbd> <kbd>w</kbd></span></div>
+      <div class="shortcut-row"><span>Go to Forms</span><span><kbd>g</kbd> <kbd>f</kbd></span></div>
+      <div class="shortcut-row"><span>Go to Vault</span><span><kbd>g</kbd> <kbd>v</kbd></span></div>
+      <div class="shortcut-row"><span>Go to SIEM</span><span><kbd>g</kbd> <kbd>s</kbd></span></div>
+      <div class="shortcut-row"><span>Go to Audit</span><span><kbd>g</kbd> <kbd>a</kbd></span></div>
+    </div>
+  </dialog>
+  <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="false"></div>
   <script src="/static/js/app.js" defer></script>
 </body>
 </html>

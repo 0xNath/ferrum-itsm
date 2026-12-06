@@ -9,7 +9,7 @@
     </div>
     <div class="kpi">
       <div class="kpi-label">Matching Tickets</div>
-      <div class="kpi-value">{{ tickets.len() }}</div>
+      <div class="kpi-value" id="matching-tickets-count">{{ tickets.len() }}</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">Live Bus</div>
@@ -17,8 +17,8 @@
     </div>
   </div>
 
-  <div class="card">
-    <h2 class="card-title">Create Ticket</h2>
+  <section class="card" aria-labelledby="create-ticket-heading">
+    <h2 class="card-title" id="create-ticket-heading">Create Ticket</h2>
     <form method="post" action="/tickets">
       <div class="grid-2">
         <div class="form-group">
@@ -64,10 +64,10 @@
       </div>
       <button class="btn btn-primary" type="submit">Open Ticket</button>
     </form>
-  </div>
+  </section>
 
-  <div class="card">
-    <h2 class="card-title">Ticket Queue</h2>
+  <section class="card" aria-labelledby="ticket-queue-heading">
+    <h1 class="card-title" id="ticket-queue-heading">Ticket Queue</h1>
     <nav class="pill-tabs" aria-label="Quick views">
       {% for tab in tabs %}
       <a class="pill{% if tab.active %} pill-active{% endif %}" href="{{ tab.href }}" data-view="{{ tab.key }}">{{ tab.label }}</a>
@@ -99,24 +99,28 @@
         <option value="Change" {% if f_kind == "Change" %}selected{% endif %}>Change</option>
       </select>
       <button class="btn btn-primary" type="submit">Search</button>
+      <button class="btn btn-secondary" type="button" id="reset-filters-btn">Reset</button>
     </form>
-    <ul id="live-events"></ul>
-    <table class="table">
-      <thead>
-        <tr>
-          <th>#</th>
-          <th>Title</th>
-          <th>Entity</th>
-          <th>Kind</th>
-          <th>Priority</th>
-          <th>Status</th>
-          <th>TTR SLA</th>
-        </tr>
-      </thead>
-      <tbody id="ticket-rows">
-        {% include "tickets_rows.html" %}
-      </tbody>
-    </table>
-  </div>
+    <ul id="live-events" class="live-events-list"></ul>
+    <div class="table-wrap">
+      <table class="table">
+        <caption class="sr-only">Ticket queue</caption>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Title</th>
+            <th>Entity</th>
+            <th>Kind</th>
+            <th>Priority</th>
+            <th>Status</th>
+            <th>TTR SLA</th>
+          </tr>
+        </thead>
+        <tbody id="ticket-rows">
+          {% include "tickets_rows.html" %}
+        </tbody>
+      </table>
+    </div>
+  </section>
 </div>
 {% endblock %}

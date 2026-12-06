@@ -20,10 +20,10 @@
   </div>
 </div>
 
-<div class="card">
+<section class="card" aria-labelledby="finops-governance-heading">
   <div class="wf-header">
     <div>
-      <h1 class="card-title">Per-Entity Sovereign Lock &amp; Monthly Budget Governance</h1>
+      <h1 class="card-title" id="finops-governance-heading">Per-Entity Sovereign Lock &amp; Monthly Budget Governance</h1>
       <p class="muted">Entities with <strong>Sovereign Lock</strong> enabled strictly fail closed if the local LLM is unreachable — zero external cloud egress. Warnings trigger at 80% and hard caps enforce at 100%.</p>
     </div>
     <div class="inline-actions">
@@ -32,98 +32,104 @@
     </div>
   </div>
 
-  <table class="table">
-    <thead>
-      <tr>
-        <th>Entity Path</th>
-        <th>Sovereign Policy</th>
-        <th>Spend / Cap</th>
-        <th>Tokens / Limit</th>
-        <th>Requests</th>
-        <th>Budget Utilization</th>
-        <th>Status</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% if entities.is_empty() %}
-      <tr>
-        <td colspan="7" class="muted">No entity AI policies or usage recorded yet.</td>
-      </tr>
-      {% else %}
-      {% for e in entities %}
-      <tr>
-        <td class="mono">{{ e.entity_path }}</td>
-        <td>
-          {% if e.sovereign_only %}
-          <span class="badge badge-sovereign">Sovereign Lock (Local Only)</span>
-          {% else %}
-          <span class="badge badge-medium">Hybrid (SecretGuard Egress)</span>
-          {% endif %}
-        </td>
-        <td class="mono">{{ e.month_cost_str }} / {{ e.budget_cap_str }}</td>
-        <td class="mono">{{ e.month_tokens }} / {{ e.token_limit }}</td>
-        <td class="mono">{{ e.request_count }}</td>
-        <td>
-          <div class="budget-bar-track" aria-label="Budget utilization {{ e.budget_pct }} percent">
-            <div class="budget-bar-fill {{ e.bar_class }}"></div>
-          </div>
-          <span class="mono muted">{{ e.budget_pct }}%</span>
-        </td>
-        <td><span class="badge {{ e.status_class }}">{{ e.status_label }}</span></td>
-      </tr>
-      {% endfor %}
-      {% endif %}
-    </tbody>
-  </table>
-</div>
+  <div class="table-wrap">
+    <table class="table">
+      <caption class="sr-only">Per-entity AI sovereign policy and budget utilization</caption>
+      <thead>
+        <tr>
+          <th>Entity Path</th>
+          <th>Sovereign Policy</th>
+          <th>Spend / Cap</th>
+          <th>Tokens / Limit</th>
+          <th>Requests</th>
+          <th>Budget Utilization</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if entities.is_empty() %}
+        <tr>
+          <td colspan="7" class="muted">No entity AI policies or usage recorded yet.</td>
+        </tr>
+        {% else %}
+        {% for e in entities %}
+        <tr>
+          <td class="mono">{{ e.entity_path }}</td>
+          <td>
+            {% if e.sovereign_only %}
+            <span class="badge badge-sovereign">Sovereign Lock (Local Only)</span>
+            {% else %}
+            <span class="badge badge-medium">Hybrid (SecretGuard Egress)</span>
+            {% endif %}
+          </td>
+          <td class="mono">{{ e.month_cost_str }} / {{ e.budget_cap_str }}</td>
+          <td class="mono">{{ e.month_tokens }} / {{ e.token_limit }}</td>
+          <td class="mono">{{ e.request_count }}</td>
+          <td>
+            <div class="budget-bar-track" aria-label="Budget utilization {{ e.budget_pct }} percent">
+              <div class="budget-bar-fill {{ e.bar_class }}"></div>
+            </div>
+            <span class="mono muted">{{ e.budget_pct }}%</span>
+          </td>
+          <td><span class="badge {{ e.status_class }}">{{ e.status_label }}</span></td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
 
-<div class="card">
-  <h2 class="card-title">Recent AI Invocation Ledger ({{ total_requests }} requests · {{ total_tokens }} tokens)</h2>
-  <table class="table">
-    <thead>
-      <tr>
-        <th>Timestamp (UTC)</th>
-        <th>Entity</th>
-        <th>Action</th>
-        <th>Provider / Model</th>
-        <th>Tokens</th>
-        <th>Cost</th>
-        <th>Governance Badges</th>
-        <th>Latency</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% if recent_usage.is_empty() %}
-      <tr>
-        <td colspan="8" class="muted">No AI invocations recorded in the current billing month.</td>
-      </tr>
-      {% else %}
-      {% for u in recent_usage %}
-      <tr>
-        <td class="mono muted">{{ u.created_at }}</td>
-        <td class="mono">{{ u.entity_path }}</td>
-        <td><span class="badge">{{ u.action }}</span></td>
-        <td class="mono">{{ u.provider }} / {{ u.model }}</td>
-        <td class="mono">{{ u.tokens }}</td>
-        <td class="mono">{{ u.cost_str }}</td>
-        <td>
-          {% if u.sovereign_local %}
-          <span class="badge badge-sovereign">Local</span>
-          {% else %}
-          <span class="badge badge-medium">Cloud</span>
-          {% endif %}
-          {% if u.cache_hit %}
-          <span class="badge sla-ontrack">Cache Hit</span>
-          {% endif %}
-          {% if u.redacted_secrets > 0 %}
-          <span class="badge sla-atrisk">Redacted: {{ u.redacted_secrets }}</span>
-          {% endif %}
-        </td>
-        <td class="mono">{{ u.latency_ms }} ms</td>
-      </tr>
-      {% endfor %}
-      {% endif %}
-    </tbody>
-  </table>
-</div>
+<section class="card" aria-labelledby="finops-ledger-heading">
+  <h2 class="card-title" id="finops-ledger-heading">Recent AI Invocation Ledger ({{ total_requests }} requests · {{ total_tokens }} tokens)</h2>
+  <div class="table-wrap">
+    <table class="table">
+      <caption class="sr-only">Recent AI invocation ledger</caption>
+      <thead>
+        <tr>
+          <th>Timestamp (UTC)</th>
+          <th>Entity</th>
+          <th>Action</th>
+          <th>Provider / Model</th>
+          <th>Tokens</th>
+          <th>Cost</th>
+          <th>Governance Badges</th>
+          <th>Latency</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if recent_usage.is_empty() %}
+        <tr>
+          <td colspan="8" class="muted">No AI invocations recorded in the current billing month.</td>
+        </tr>
+        {% else %}
+        {% for u in recent_usage %}
+        <tr>
+          <td class="mono muted">{{ u.created_at }}</td>
+          <td class="mono">{{ u.entity_path }}</td>
+          <td><span class="badge">{{ u.action }}</span></td>
+          <td class="mono">{{ u.provider }} / {{ u.model }}</td>
+          <td class="mono">{{ u.tokens }}</td>
+          <td class="mono">{{ u.cost_str }}</td>
+          <td>
+            {% if u.sovereign_local %}
+            <span class="badge badge-sovereign">Local</span>
+            {% else %}
+            <span class="badge badge-medium">Cloud</span>
+            {% endif %}
+            {% if u.cache_hit %}
+            <span class="badge sla-ontrack">Cache Hit</span>
+            {% endif %}
+            {% if u.redacted_secrets > 0 %}
+            <span class="badge sla-atrisk">Redacted: {{ u.redacted_secrets }}</span>
+            {% endif %}
+          </td>
+          <td class="mono">{{ u.latency_ms }} ms</td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
 {% endblock %}

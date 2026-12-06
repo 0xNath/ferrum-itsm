@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use ferrum_blobs::{SecretGuard, SecretGuardPolicy};
-use ferrum_core::{AuthorizedContext, EntityPath, Permission};
+use ferrum_core::{AuthorizedContext, AuthzError, EntityPath, Permission};
 use ferrum_db::{
     AuditRepo, EntityRepo, EntityScope, KbArticleRecord, KbRepo, KbRevisionRecord, KbSearchFilter,
     NewAuditEntry,
@@ -17,6 +17,17 @@ use crate::model::{
     CreateKbArticleInput, DeflectionSuggestion, KbArticle, KbError, KbRevision, KbVisibility,
     UpdateKbArticleInput,
 };
+
+fn require_anywhere(ctx: &AuthorizedContext, permission: Permission) -> Result<(), KbError> {
+    if ctx.can_anywhere(permission) {
+        Ok(())
+    } else {
+        Err(KbError::Authz(AuthzError::Forbidden {
+            permission,
+            entity_path: "/root/".into(),
+        }))
+    }
+}
 
 #[derive(Clone)]
 pub struct KbService<R> {
@@ -36,6 +47,7 @@ where
         ctx: &AuthorizedContext,
         input: CreateKbArticleInput,
     ) -> Result<KbArticle, KbError> {
+        require_anywhere(ctx, Permission::KbWrite)?;
         let entity = self
             .repo
             .get_entity(input.entity_id)
@@ -125,6 +137,7 @@ where
         id: Uuid,
         input: UpdateKbArticleInput,
     ) -> Result<KbArticle, KbError> {
+        require_anywhere(ctx, Permission::KbWrite)?;
         let mut rec = self
             .repo
             .get_kb_article(id)
@@ -207,6 +220,7 @@ where
         ctx: &AuthorizedContext,
         id: Uuid,
     ) -> Result<KbArticle, KbError> {
+        require_anywhere(ctx, Permission::KbRead)?;
         let rec = self
             .repo
             .get_kb_article(id)

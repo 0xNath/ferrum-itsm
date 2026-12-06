@@ -306,6 +306,12 @@ pub fn decode_rfc2047(input: &str) -> String {
     out
 }
 
+fn parse_hex_byte(bytes: &[u8], idx: usize) -> Option<u8> {
+    let slice = bytes.get(idx..idx + 2)?;
+    let hex = std::str::from_utf8(slice).ok()?;
+    u8::from_str_radix(hex, 16).ok()
+}
+
 fn decode_q_encoding(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -316,8 +322,8 @@ fn decode_q_encoding(input: &str) -> Vec<u8> {
                 out.push(b' ');
                 i += 1;
             }
-            b'=' if i + 2 < bytes.len() => {
-                if let Ok(v) = u8::from_str_radix(&input[i + 1..i + 3], 16) {
+            b'=' => {
+                if let Some(v) = parse_hex_byte(bytes, i + 1) {
                     out.push(v);
                     i += 3;
                     continue;
@@ -344,9 +350,7 @@ fn decode_quoted_printable(input: &str) -> String {
                 i += 2;
                 continue;
             }
-            if i + 2 < bytes.len()
-                && let Ok(v) = u8::from_str_radix(&input[i + 1..i + 3], 16)
-            {
+            if let Some(v) = parse_hex_byte(bytes, i + 1) {
                 out.push(v);
                 i += 3;
                 continue;

@@ -3,7 +3,9 @@
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Multipart, Path, State};
-use axum::http::header::{ACCEPT, CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::header::{
+    ACCEPT, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, ETAG, HeaderName, IF_NONE_MATCH,
+};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use chrono::Utc;
@@ -24,7 +26,9 @@ fn sanitize_filename(raw: &str) -> String {
         .trim();
     let cleaned: String = base
         .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '"' | '\'' | ';' | '\r' | '\n'))
+        .filter(|c| {
+            (c.is_ascii_graphic() || *c == ' ') && !matches!(c, '"' | '\'' | ';' | '\\' | '/')
+        })
         .take(180)
         .collect();
     if cleaned.is_empty() {
@@ -32,6 +36,42 @@ fn sanitize_filename(raw: &str) -> String {
     } else {
         cleaned
     }
+}
+
+fn safe_download_content_type(raw: &str) -> HeaderValue {
+    let base = raw
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if base.is_empty()
+        || matches!(
+            base.as_str(),
+            "text/html"
+                | "application/xhtml+xml"
+                | "image/svg+xml"
+                | "text/javascript"
+                | "application/javascript"
+                | "application/ecmascript"
+                | "text/xml"
+                | "application/xml"
+        )
+    {
+        return HeaderValue::from_static("application/octet-stream");
+    }
+    HeaderValue::from_str(raw)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"))
+}
+
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let Some(val) = headers.get(IF_NONE_MATCH).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    val.split(',').any(|candidate| {
+        let trimmed = candidate.trim();
+        trimmed == "*" || trimmed == etag || trimmed.strip_prefix("W/") == Some(etag)
+    })
 }
 
 fn wants_json(headers: &HeaderMap) -> bool {
@@ -262,6 +302,25 @@ pub async fn download_attachment(
         return (StatusCode::FORBIDDEN, "private attachment").into_response();
     }
 
+    let etag = format!("\"{}\"", att.sha256);
+    let etag_val =
+        HeaderValue::from_str(&etag).unwrap_or_else(|_| HeaderValue::from_static("\"0\""));
+    let cache_val = HeaderValue::from_static("private, max-age=300");
+    let noopen_name = HeaderName::from_static("x-download-options");
+    let noopen_val = HeaderValue::from_static("noopen");
+
+    if if_none_match_matches(&headers, &etag) {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (ETAG, etag_val),
+                (CACHE_CONTROL, cache_val),
+                (noopen_name, noopen_val),
+            ],
+        )
+            .into_response();
+    }
+
     let bytes = match state.blobs.get(&att.sha256).await {
         Ok(b) => b,
         Err(BlobError::NotFound(_)) => {
@@ -272,14 +331,19 @@ pub async fn download_attachment(
 
     let safe_name = sanitize_filename(&att.filename);
     let disposition = format!("attachment; filename=\"{safe_name}\"");
-    let ct_val = HeaderValue::from_str(&att.content_type)
-        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    let ct_val = safe_download_content_type(&att.content_type);
     let disp_val = HeaderValue::from_str(&disposition)
         .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
 
     (
         StatusCode::OK,
-        [(CONTENT_TYPE, ct_val), (CONTENT_DISPOSITION, disp_val)],
+        [
+            (CONTENT_TYPE, ct_val),
+            (CONTENT_DISPOSITION, disp_val),
+            (ETAG, etag_val),
+            (CACHE_CONTROL, cache_val),
+            (noopen_name, noopen_val),
+        ],
         Bytes::from(bytes),
     )
         .into_response()

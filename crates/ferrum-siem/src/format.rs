@@ -32,6 +32,15 @@ impl SiemExportFormat {
         }
     }
 
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Cef => "cef",
+            Self::Syslog => "syslog",
+            Self::Grail => "grail",
+        }
+    }
+
     pub fn content_type(&self) -> &'static str {
         match self {
             Self::Json | Self::Grail => "application/json; charset=utf-8",

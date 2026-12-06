@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{Datelike, TimeZone, Utc};
-use ferrum_blobs::SecretGuardPolicy;
+use ferrum_blobs::{SecretGuard, SecretGuardPolicy};
 use ferrum_core::config::AiConfig;
-use ferrum_core::{AuthorizedContext, EntityPath, Permission};
+use ferrum_core::{AuthorizedContext, AuthzError, EntityPath, Permission};
 use ferrum_db::{
     AiEntityPolicyRecord, AiRepo, AiUsageRecord, AuditRepo, EntityRepo, KbRepo, NewAuditEntry,
 };
@@ -27,6 +27,17 @@ use crate::provider::{
     AiError, DeterministicLocalProvider, LlmProvider, LlmRequest, OpenAiCompatProvider,
 };
 use crate::rag::{RagCitation, RagDocument, hybrid_retrieve};
+
+fn require_anywhere(ctx: &AuthorizedContext, permission: Permission) -> Result<(), AiError> {
+    if ctx.can_anywhere(permission) {
+        Ok(())
+    } else {
+        Err(AiError::Authz(AuthzError::Forbidden {
+            permission,
+            entity_path: "/root/".into(),
+        }))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -192,7 +203,9 @@ where
         let mut cost = 0.0f64;
         let mut toks = 0i64;
         for r in usage {
-            if r.entity_path.starts_with(entity_path) || entity_path.starts_with(&r.entity_path) {
+            // Scope budget aggregation strictly to the resolved policy's subtree so
+            // parent entity spend does not drain a child entity with its own policy.
+            if r.entity_path.starts_with(&policy.entity_path) {
                 cost += r.estimated_cost_usd;
                 toks += r.prompt_tokens + r.completion_tokens;
             }
@@ -215,6 +228,7 @@ where
         req: CopilotRequest,
         secret_guard_policy: SecretGuardPolicy,
     ) -> Result<CopilotResponse, AiError> {
+        require_anywhere(ctx, Permission::AiUse)?;
         let entity = self
             .repo
             .get_entity(req.entity_id)
@@ -227,13 +241,26 @@ where
             .check_entity_budget(&policy, entity.path.as_str())
             .await?;
 
+        // Enforce strict SecretGuard Block policy BEFORE prompt cache lookup so cached
+        // responses from permissive policies cannot bypass secret blocking.
+        if secret_guard_policy == SecretGuardPolicy::Block {
+            let scan = SecretGuard::new(SecretGuardPolicy::Block).scan(&req.prompt);
+            if scan.blocked {
+                return Err(AiError::SecretBlocked(format!(
+                    "{} sensitive item(s) detected before LLM execution",
+                    scan.findings.len()
+                )));
+            }
+        }
+
         // ACL-scoped cache lookup BEFORE calling the LLM!
         let acl_fp = AclFingerprint::from_context(ctx, &entity.path);
+        let cache_action = format!("{}:sg={secret_guard_policy:?}", req.action.as_str());
         let ckey = compute_cache_key(
             &acl_fp,
             policy.sovereign_only,
             self.router.local_model(),
-            req.action.as_str(),
+            &cache_action,
             &req.prompt,
         );
 
@@ -400,6 +427,8 @@ where
         entity_id: Uuid,
         prompt: &str,
     ) -> Result<GeneratedWorkflowResult, AiError> {
+        require_anywhere(ctx, Permission::AiUse)?;
+        require_anywhere(ctx, Permission::WorkflowManage)?;
         let entity = self
             .repo
             .get_entity(entity_id)
@@ -994,5 +1023,233 @@ mod tests {
             svc.get_finops_report(&req_ctx).await,
             Err(AiError::Authz(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn budget_check_does_not_charge_parent_spend_to_child_entity_policy() {
+        let db = Arc::new(Database::connect("sqlite::memory:", 1).await.unwrap());
+        let now = Utc::now();
+        let root = Entity {
+            id: Uuid::new_v4(),
+            parent_id: None,
+            slug: "root".into(),
+            name: "Root".into(),
+            path: EntityPath::root(),
+            created_at: now,
+        };
+        let corp = Entity {
+            id: Uuid::new_v4(),
+            parent_id: Some(root.id),
+            slug: "corp".into(),
+            name: "Corp".into(),
+            path: EntityPath::parse("/root/corp/").unwrap(),
+            created_at: now,
+        };
+        let fr = Entity {
+            id: Uuid::new_v4(),
+            parent_id: Some(corp.id),
+            slug: "fr".into(),
+            name: "France".into(),
+            path: EntityPath::parse("/root/corp/fr/").unwrap(),
+            created_at: now,
+        };
+        db.create_entity(&root).await.unwrap();
+        db.create_entity(&corp).await.unwrap();
+        db.create_entity(&fr).await.unwrap();
+
+        let admin_u = UserRecord {
+            id: Uuid::new_v4(),
+            username: "budget-tester".into(),
+            display_name: "Budget Tester".into(),
+            email: "budget@test.local".into(),
+            password_hash: "x".into(),
+            active: true,
+            created_at: now,
+        };
+        db.create_user(&admin_u).await.unwrap();
+
+        let ctx = AuthorizedContext::new(
+            admin_u.id,
+            "budget-tester",
+            "Budget Tester",
+            vec![RoleAssignment {
+                user_id: admin_u.id,
+                entity_id: root.id,
+                entity_path: root.path.clone(),
+                recursive: true,
+                role_id: Uuid::new_v4(),
+                permissions: BTreeSet::from([Permission::AiUse]),
+            }],
+        );
+
+        // Child /root/corp/fr/ has its own explicit policy.
+        db.upsert_ai_policy(&AiEntityPolicyRecord {
+            entity_path: fr.path.as_str().to_string(),
+            sovereign_only: true,
+            monthly_budget_usd: 50.0,
+            monthly_token_limit: 500,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+
+        // Record massive usage strictly under parent /root/ (not under /root/corp/fr/).
+        db.record_ai_usage(&AiUsageRecord {
+            id: Uuid::new_v4(),
+            entity_path: root.path.as_str().to_string(),
+            user_id: admin_u.id,
+            action: "summarize_ticket".into(),
+            provider: "local".into(),
+            model: "local-mock".into(),
+            prompt_tokens: 999_999,
+            completion_tokens: 999_999,
+            estimated_cost_usd: 999.0,
+            cache_hit: false,
+            sovereign_local: true,
+            redacted_secrets: 0,
+            latency_ms: 5,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+
+        let svc = AiService::from_config(db.clone(), AiConfig::default());
+        let ok = svc
+            .run_copilot(
+                &ctx,
+                CopilotRequest {
+                    entity_id: fr.id,
+                    action: AiAction::SummarizeTicket,
+                    prompt: "Child entity budget isolation check".into(),
+                    ticket_id: None,
+                },
+                SecretGuardPolicy::Redact,
+            )
+            .await;
+        assert!(
+            ok.is_ok(),
+            "parent /root/ AI spend must not drain child /root/corp/fr/ explicit budget: {ok:?}"
+        );
+
+        // Exceed /root/corp/fr/'s own token budget directly -> must enforce limit.
+        db.record_ai_usage(&AiUsageRecord {
+            id: Uuid::new_v4(),
+            entity_path: fr.path.as_str().to_string(),
+            user_id: admin_u.id,
+            action: "summarize_ticket".into(),
+            provider: "local".into(),
+            model: "local-mock".into(),
+            prompt_tokens: 600,
+            completion_tokens: 0,
+            estimated_cost_usd: 0.1,
+            cache_hit: false,
+            sovereign_local: true,
+            redacted_secrets: 0,
+            latency_ms: 5,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+
+        let blocked = svc
+            .run_copilot(
+                &ctx,
+                CopilotRequest {
+                    entity_id: fr.id,
+                    action: AiAction::AutoTriage,
+                    prompt: "Should trip child entity limit".into(),
+                    ticket_id: None,
+                },
+                SecretGuardPolicy::Redact,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(blocked, AiError::BudgetExceeded { .. }));
+    }
+
+    #[tokio::test]
+    async fn secret_guard_block_policy_cannot_be_bypassed_via_prompt_cache() {
+        let db = Arc::new(Database::connect("sqlite::memory:", 1).await.unwrap());
+        let now = Utc::now();
+        let root = Entity {
+            id: Uuid::new_v4(),
+            parent_id: None,
+            slug: "root".into(),
+            name: "Root".into(),
+            path: EntityPath::root(),
+            created_at: now,
+        };
+        let fr = Entity {
+            id: Uuid::new_v4(),
+            parent_id: Some(root.id),
+            slug: "fr".into(),
+            name: "France".into(),
+            path: EntityPath::parse("/root/fr/").unwrap(),
+            created_at: now,
+        };
+        db.create_entity(&root).await.unwrap();
+        db.create_entity(&fr).await.unwrap();
+
+        let u = UserRecord {
+            id: Uuid::new_v4(),
+            username: "cache-sg-tester".into(),
+            display_name: "Cache SG Tester".into(),
+            email: "cache-sg@test.local".into(),
+            password_hash: "x".into(),
+            active: true,
+            created_at: now,
+        };
+        db.create_user(&u).await.unwrap();
+
+        let ctx = AuthorizedContext::new(
+            u.id,
+            "cache-sg-tester",
+            "Cache SG Tester",
+            vec![RoleAssignment {
+                user_id: u.id,
+                entity_id: fr.id,
+                entity_path: fr.path.clone(),
+                recursive: true,
+                role_id: Uuid::new_v4(),
+                permissions: BTreeSet::from([Permission::AiUse]),
+            }],
+        );
+
+        let svc = AiService::from_config(db, AiConfig::default());
+        let secret_prompt = "Check leaked token ghp_1234567890abcdef1234567890abcdef1234";
+
+        // Warm cache under Redact policy.
+        let r_redact = svc
+            .run_copilot(
+                &ctx,
+                CopilotRequest {
+                    entity_id: fr.id,
+                    action: AiAction::SummarizeTicket,
+                    prompt: secret_prompt.into(),
+                    ticket_id: None,
+                },
+                SecretGuardPolicy::Redact,
+            )
+            .await;
+        assert!(r_redact.is_ok());
+
+        // Strict Block policy with the identical prompt MUST fail with SecretBlocked, NOT cache hit.
+        let r_block = svc
+            .run_copilot(
+                &ctx,
+                CopilotRequest {
+                    entity_id: fr.id,
+                    action: AiAction::SummarizeTicket,
+                    prompt: secret_prompt.into(),
+                    ticket_id: None,
+                },
+                SecretGuardPolicy::Block,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(r_block, AiError::SecretBlocked(_)),
+            "expected AiError::SecretBlocked, got {r_block:?}"
+        );
     }
 }

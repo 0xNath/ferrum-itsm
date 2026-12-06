@@ -10,51 +10,69 @@
   {% endif %}
 </div>
 
-<div class="card">
-  <h2 class="card-title">Entity Hierarchy (Materialized Paths)</h2>
-  <table class="table">
-    <thead>
-      <tr>
-        <th>Name</th>
-        <th>Slug</th>
-        <th>Materialized Path</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for e in entities %}
-      <tr>
-        <td>{{ e.name }}</td>
-        <td class="mono">{{ e.slug }}</td>
-        <td class="mono">{{ e.path }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
+<section class="card" aria-labelledby="audit-entities-heading">
+  <h2 class="card-title" id="audit-entities-heading">Entity Hierarchy (Materialized Paths)</h2>
+  <div class="table-wrap">
+    <table class="table">
+      <caption class="sr-only">Entity hierarchy</caption>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Slug</th>
+          <th>Materialized Path</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if entities.is_empty() %}
+        <tr>
+          <td colspan="3" class="muted">No entities registered.</td>
+        </tr>
+        {% else %}
+        {% for e in entities %}
+        <tr>
+          <td>{{ e.name }}</td>
+          <td class="mono">{{ e.slug }}</td>
+          <td class="mono">{{ e.path }}</td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
 
-<div class="card">
-  <h2 class="card-title">Audit Trail</h2>
-  <table class="table">
-    <thead>
-      <tr>
-        <th>Seq</th>
-        <th>Entity</th>
-        <th>Action</th>
-        <th>Target</th>
-        <th>Hash (prefix)</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for entry in entries %}
-      <tr>
-        <td class="mono">{{ entry.seq }}</td>
-        <td class="mono">{{ entry.entity_path }}</td>
-        <td>{{ entry.action }}</td>
-        <td class="mono">{{ entry.target_type }}:{{ entry.target_id }}</td>
-        <td class="mono">{{ entry.entry_hash }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
+<section class="card" aria-labelledby="audit-trail-heading">
+  <h2 class="card-title" id="audit-trail-heading">Audit Trail</h2>
+  <div class="table-wrap">
+    <table class="table">
+      <caption class="sr-only">SHA-256 audit trail</caption>
+      <thead>
+        <tr>
+          <th>Seq</th>
+          <th>Entity</th>
+          <th>Action</th>
+          <th>Target</th>
+          <th>Hash (prefix)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if entries.is_empty() %}
+        <tr>
+          <td colspan="5" class="muted">No audit trail entries recorded yet.</td>
+        </tr>
+        {% else %}
+        {% for entry in entries %}
+        <tr>
+          <td class="mono">{{ entry.seq }}</td>
+          <td class="mono">{{ entry.entity_path }}</td>
+          <td>{{ entry.action }}</td>
+          <td class="mono">{{ entry.target_type }}:{{ entry.target_id }}</td>
+          <td class="mono">{{ entry.entry_hash }}</td>
+        </tr>
+        {% endfor %}
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
 {% endblock %}

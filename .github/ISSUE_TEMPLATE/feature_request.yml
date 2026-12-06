@@ -1,0 +1,18 @@
+name: Feature Request
+description: Propose a focused improvement aligned with Ferrum ITSM's KISS architecture
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What operational or UX problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the simplest design that solves the problem cleanly.
+    validations:
+      required: true

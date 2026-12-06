@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::state::AppState;
+use crate::state::{AppState, is_technician};
 
 fn ensure_cmdb_enabled(state: &AppState) -> Result<(), Response> {
     if !state.modules.is_enabled(ModuleId::Cmdb) {
@@ -661,12 +661,16 @@ pub async fn cmdb_explorer_page(
         (((total_cis - drifted) * 100) / total_cis) as u8
     };
 
-    let filter = CiListFilter {
-        ci_type_slug: q.ci_type.clone().filter(|s| !s.is_empty()),
-        status: q.status.as_deref().and_then(CiStatus::parse),
-        criticality: q.criticality.as_deref().and_then(Criticality::parse),
-    };
-    let filtered = state.cmdb.list_cis(&ctx, &filter).await.unwrap_or_default();
+    let filter_type_slug = q.ci_type.clone().filter(|s| !s.is_empty());
+    let filter_status_val = q.status.as_deref().and_then(CiStatus::parse);
+    let filter_crit_val = q.criticality.as_deref().and_then(Criticality::parse);
+    let filtered = all_cis.into_iter().filter(|c| {
+        filter_type_slug
+            .as_deref()
+            .is_none_or(|slug| c.ci_type_slug == slug)
+            && filter_status_val.is_none_or(|st| c.status == st)
+            && filter_crit_val.is_none_or(|cr| c.criticality == cr)
+    });
     let ci_types = state
         .cmdb
         .list_ci_types()
@@ -677,7 +681,6 @@ pub async fn cmdb_explorer_page(
         .collect();
 
     let cis = filtered
-        .into_iter()
         .map(|c| CiRowView {
             id: c.id,
             name: c.name,
@@ -743,6 +746,9 @@ pub async fn cmdb_drift_reconcile_form(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    if !ctx.can_anywhere(Permission::CmdbReconcile) {
+        return (StatusCode::FORBIDDEN, "cmdb:reconcile permission required").into_response();
+    }
     let decision = match form.decision.as_str() {
         "approve" => ReconcileDecision::Approve,
         "dismiss" => ReconcileDecision::Dismiss,
@@ -798,6 +804,7 @@ pub async fn cmdb_detail_page(
         if let Ok(Some(t)) = state.db.get_ticket(tid).await
             && let Ok(ep) = ferrum_core::EntityPath::parse(&t.entity_path)
             && ctx.can(Permission::TicketRead, &ep)
+            && (is_technician(&ctx) || t.requester_id == ctx.user_id)
         {
             linked_tickets.push(LinkedTicketView {
                 id: t.id,
@@ -871,6 +878,9 @@ pub async fn ticket_link_ci_form(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    if !is_technician(&ctx) {
+        return (StatusCode::FORBIDDEN, "technician permission required").into_response();
+    }
     match state
         .cmdb
         .link_ci_to_ticket(&ctx, ticket_id, form.ci_id)

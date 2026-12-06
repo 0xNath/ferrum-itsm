@@ -163,6 +163,12 @@ where
         audit_seq: i64,
         reason: &str,
     ) -> Result<SiemLegalHoldRecord, SiemError> {
+        if !ctx.can_anywhere(Permission::SiemManage) {
+            return Err(SiemError::Authz(AuthzError::Forbidden {
+                permission: Permission::SiemManage,
+                entity_path: "/root/".into(),
+            }));
+        }
         let reason = reason.trim();
         if reason.is_empty() || reason.len() > 300 {
             return Err(SiemError::Validation(
@@ -215,6 +221,12 @@ where
         ctx: &AuthorizedContext,
         audit_seq: i64,
     ) -> Result<bool, SiemError> {
+        if !ctx.can_anywhere(Permission::SiemManage) {
+            return Err(SiemError::Authz(AuthzError::Forbidden {
+                permission: Permission::SiemManage,
+                entity_path: "/root/".into(),
+            }));
+        }
         let Some(existing) = self.repo.get_legal_hold(audit_seq).await? else {
             return Ok(false);
         };
@@ -390,6 +402,29 @@ mod tests {
                 false
             )
             .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn legal_hold_rejects_unauthorized_before_existence_oracle() {
+        let db = Arc::new(Database::connect("sqlite::memory:", 1).await.unwrap());
+        let bus = Arc::new(InMemoryBus::new(16));
+        let svc = SiemService::new(db, bus, RetentionPolicy::default());
+
+        let unauth_ctx = AuthorizedContext::new(Uuid::new_v4(), "req", "Requester", vec![]);
+
+        // Missing SiemManage MUST fail with Authz (NOT Ok(false)!) even when seq does not exist.
+        let rm_err = svc.remove_legal_hold(&unauth_ctx, 999_999).await;
+        assert!(
+            matches!(rm_err, Err(SiemError::Authz(_))),
+            "remove_legal_hold must return Authz for unauthorized caller, got: {rm_err:?}"
+        );
+
+        // Missing SiemManage MUST fail with Authz (NOT Validation not-found!) on place_legal_hold.
+        let place_err = svc.place_legal_hold(&unauth_ctx, 999_999, "probe").await;
+        assert!(
+            matches!(place_err, Err(SiemError::Authz(_))),
+            "place_legal_hold must return Authz for unauthorized caller, got: {place_err:?}"
         );
     }
 }

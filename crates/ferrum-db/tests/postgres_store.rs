@@ -194,3 +194,91 @@ async fn postgres_vault_siem_roundtrip() {
         common::vault_siem_scenario(&db).await;
     }
 }
+
+#[tokio::test]
+async fn postgres_perf_indexes_and_explain_plan() {
+    let Some(db) = pg_db("postgres explain").await else {
+        return;
+    };
+    let Database::Postgres(pg) = &db else {
+        unreachable!();
+    };
+    let pool = pg.pool();
+
+    // Idempotent migrate check across all 9 migrations.
+    pg.migrate()
+        .await
+        .expect("re-running migrate must be idempotent");
+    let migration_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
+        .fetch_one(pool)
+        .await
+        .expect("count _sqlx_migrations");
+    assert!(
+        migration_count >= 9,
+        "expected >= 9 applied migrations, got {migration_count}"
+    );
+
+    // Verify key 0009_perf_indexes.sql indexes exist in pg_indexes.
+    for idx_name in [
+        "idx_tickets_requester_updated",
+        "idx_tickets_assignee_status",
+        "idx_followups_ticket_created",
+        "idx_audit_target",
+        "idx_users_lower_email",
+    ] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname = $1",
+        )
+        .bind(idx_name)
+        .fetch_one(pool)
+        .await
+        .expect("query pg_indexes");
+        assert_eq!(count, 1, "missing PostgreSQL index {idx_name}");
+    }
+
+    // Exercise EXPLAIN (ANALYZE, BUFFERS) on hot ticket & followup queries with index scan enabled.
+    let mut tx = pool.begin().await.expect("begin explain tx");
+    sqlx::query("SET LOCAL enable_seqscan = off")
+        .execute(&mut *tx)
+        .await
+        .expect("disable seqscan in tx");
+
+    let dummy_uid = Uuid::new_v4();
+    let ticket_plan: Vec<(String,)> = sqlx::query_as(
+        "EXPLAIN (ANALYZE, BUFFERS) \
+         SELECT id, title FROM tickets WHERE requester_id = $1 ORDER BY updated_at DESC LIMIT 25",
+    )
+    .bind(dummy_uid)
+    .fetch_all(&mut *tx)
+    .await
+    .expect("explain requester tickets");
+    let ticket_plan_text: String = ticket_plan
+        .into_iter()
+        .map(|(line,)| line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        ticket_plan_text.contains("idx_tickets_requester_updated"),
+        "expected idx_tickets_requester_updated in EXPLAIN plan:\n{ticket_plan_text}"
+    );
+
+    let followup_plan: Vec<(String,)> = sqlx::query_as(
+        "EXPLAIN (ANALYZE, BUFFERS) \
+         SELECT id, body FROM ticket_followups WHERE ticket_id = $1 ORDER BY created_at ASC",
+    )
+    .bind(dummy_uid)
+    .fetch_all(&mut *tx)
+    .await
+    .expect("explain ticket followups");
+    let followup_plan_text: String = followup_plan
+        .into_iter()
+        .map(|(line,)| line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        followup_plan_text.contains("idx_followups_ticket_created")
+            || followup_plan_text.contains("idx_followups_ticket"),
+        "expected followup ticket index in EXPLAIN plan:\n{followup_plan_text}"
+    );
+    tx.rollback().await.expect("rollback explain tx");
+}

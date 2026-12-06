@@ -2,6 +2,11 @@
 bind = "127.0.0.1:8080"
 # Set to true behind a TLS-terminating reverse proxy (nginx/Caddy/HAProxy)
 cookie_secure = false
+# "pretty" (human-readable default) or "json" (structured logs for SIEM/log aggregators; env FERRUM_LOG_FORMAT)
+log_format = "pretty"
+# Static assets (/static/*) are always gzip/brotli compressed.
+# Dynamic HTML/API compression stays disabled by default to mitigate BREACH side-channels over TLS.
+compression = false
 
 [database]
 # Single-binary SQLite mode:

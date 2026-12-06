@@ -2,30 +2,31 @@
 {% block title %}Ticket #{{ ticket.number }} - Ferrum ITSM{% endblock %}
 {% block content %}
 <div data-ws-room="ticket:{{ ticket.id }}">
+  <div class="alert alert-warning hidden" id="collision-banner" role="status"></div>
+  <div class="alert alert-info hidden" id="timeline-refresh-banner" role="status"></div>
   <div class="card">
+    <p class="muted"><a href="/tickets">&larr; Back to Ticket Queue</a></p>
     <h1 class="card-title">#{{ ticket.number }} - {{ ticket.title }}</h1>
     <div class="presence-bar" id="live-presence">Connecting...</div>
-    <p>{{ ticket.description }}</p>
-    <p class="mono">
-      Entity: {{ ticket.entity_path }} |
-      Kind: {{ ticket.kind }} |
-      Priority: {{ ticket.priority }} |
-      Status: {{ ticket.status }} |
-      TTO SLA: {{ tto_sla }} |
-      TTR SLA: {{ ttr_sla }}
-    </p>
-    <form method="post" action="/tickets/{{ ticket.id }}/status">
-      <div class="form-group">
-        <label class="form-label" for="status">Transition Status</label>
-        <select class="form-control" id="status" name="status">
-          <option value="New">New</option>
-          <option value="Assigned">Assigned</option>
-          <option value="InProgress">InProgress</option>
-          <option value="Pending">Pending</option>
-          <option value="Resolved">Resolved</option>
-          <option value="Closed">Closed</option>
-        </select>
-      </div>
+    <div class="ticket-meta-bar">
+      <span class="badge">{{ ticket.kind }}</span>
+      <span class="badge {% if ticket.priority.as_str() == "Critical" %}badge-critical{% else if ticket.priority.as_str() == "High" %}badge-high{% else if ticket.priority.as_str() == "Medium" %}badge-medium{% else %}badge-low{% endif %}">Priority: {{ ticket.priority }}</span>
+      <span class="badge {% if ticket.status.as_str() == "Resolved" || ticket.status.as_str() == "Closed" %}badge-resolved{% else if ticket.status.as_str() == "Pending" %}badge-high{% else if ticket.status.as_str() == "InProgress" || ticket.status.as_str() == "Assigned" %}badge-medium{% endif %}">Status: {{ ticket.status }}</span>
+      <span class="badge mono">{{ ticket.entity_path }}</span>
+      <span class="badge mono">TTO SLA: {{ tto_sla }}</span>
+      <span class="badge mono">TTR SLA: {{ ttr_sla }}</span>
+    </div>
+    <p class="ticket-description">{{ ticket.description }}</p>
+    <form class="status-form-inline" method="post" action="/tickets/{{ ticket.id }}/status">
+      <label class="form-label" for="status">Transition Status</label>
+      <select class="form-control" id="status" name="status">
+        <option value="New"{% if ticket.status.as_str() == "New" %} selected{% endif %}>New</option>
+        <option value="Assigned"{% if ticket.status.as_str() == "Assigned" %} selected{% endif %}>Assigned</option>
+        <option value="InProgress"{% if ticket.status.as_str() == "InProgress" %} selected{% endif %}>InProgress</option>
+        <option value="Pending"{% if ticket.status.as_str() == "Pending" %} selected{% endif %}>Pending</option>
+        <option value="Resolved"{% if ticket.status.as_str() == "Resolved" %} selected{% endif %}>Resolved</option>
+        <option value="Closed"{% if ticket.status.as_str() == "Closed" %} selected{% endif %}>Closed</option>
+      </select>
       <button class="btn btn-primary" type="submit">Update Status</button>
     </form>
   </div>
@@ -57,7 +58,7 @@
     {% endif %}
     {% if !available_cis.is_empty() %}
     <form class="toolbar" method="post" action="/tickets/{{ ticket.id }}/cis">
-      <select class="form-control" name="ci_id" required>
+      <select class="form-control" name="ci_id" aria-label="Configuration item to link" required>
         {% for ci in available_cis %}
         <option value="{{ ci.id }}">{{ ci.name }} ({{ ci.ci_type_slug }} - {{ ci.criticality }})</option>
         {% endfor %}
@@ -88,24 +89,30 @@
   </div>
   {% endif %}
 
-  <div class="card">
-    <h2 class="card-title">Live Timeline</h2>
-    <ul id="live-events"></ul>
-    {% for f in followups %}
-    <div class="followup {% if f.is_private %}followup-private{% endif %}">
-      <div class="followup-meta">
-        <strong>{{ f.author_name }}</strong> at {{ f.created_at }}
-        {% if f.is_private %}
-        <span class="badge badge-private">Private</span>
-        {% endif %}
+  <section class="card" aria-labelledby="ticket-timeline-heading">
+    <h2 class="card-title" id="ticket-timeline-heading">Live Timeline</h2>
+    <ul id="live-events" class="live-events-list"></ul>
+    <div id="ticket-followups-list" aria-live="polite">
+      {% if followups.is_empty() %}
+      <p class="muted">No followups recorded yet.</p>
+      {% else %}
+      {% for f in followups %}
+      <div class="followup {% if f.is_private %}followup-private{% endif %}">
+        <div class="followup-meta">
+          <strong>{{ f.author_name }}</strong> at {{ f.created_at }}
+          {% if f.is_private %}
+          <span class="badge badge-private">Private</span>
+          {% endif %}
+        </div>
+        <div>{{ f.body }}</div>
       </div>
-      <div>{{ f.body }}</div>
+      {% endfor %}
+      {% endif %}
     </div>
-    {% endfor %}
-  </div>
+  </section>
 
-  <div class="card">
-    <h2 class="card-title">Add Followup</h2>
+  <section class="card" aria-labelledby="ticket-followup-form-heading">
+    <h2 class="card-title" id="ticket-followup-form-heading">Add Followup</h2>
     <form method="post" action="/tickets/{{ ticket.id }}/followups">
       <div class="form-group">
         <label class="form-label" for="body">Message</label>
@@ -113,7 +120,7 @@
       </div>
       {% if can_read_private %}
       <div class="form-group">
-        <label>
+        <label class="checkbox-inline">
           <input type="checkbox" name="is_private" value="true">
           Private internal technician note
         </label>
@@ -121,10 +128,10 @@
       {% endif %}
       <button class="btn btn-primary" type="submit">Post Followup</button>
     </form>
-  </div>
+  </section>
 
-  <div class="card">
-    <h2 class="card-title">Attachments</h2>
+  <section class="card" aria-labelledby="ticket-attachments-heading">
+    <h2 class="card-title" id="ticket-attachments-heading">Attachments</h2>
     {% if attachments.is_empty() %}
     <p class="muted">No attachments yet.</p>
     {% else %}
@@ -150,7 +157,7 @@
       </div>
       {% if can_read_private %}
       <div class="form-group">
-        <label>
+        <label class="checkbox-inline">
           <input type="checkbox" name="is_private" value="true">
           Private internal attachment
         </label>
@@ -158,6 +165,6 @@
       {% endif %}
       <button class="btn btn-primary" type="submit">Upload Attachment</button>
     </form>
-  </div>
+  </section>
 </div>
 {% endblock %}

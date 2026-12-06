@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+
+name="ferrum-itsm"
+description="Ferrum ITSM Server"
+command="/usr/bin/ferrum-itsm"
+command_args="--config ${FERRUM_CONFIG:-/etc/ferrum-itsm/config.toml}"
+command_user="${FERRUM_USER:-ferrum:ferrum}"
+directory="/var/lib/ferrum-itsm"
+supervisor="supervise-daemon"
+
+depend() {
+	need net
+	after firewall postgresql
+}
+
+start_pre() {
+	checkpath -d -o "${command_user}" -m 0750 /var/lib/ferrum-itsm
+}

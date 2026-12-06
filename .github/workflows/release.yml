@@ -23,9 +23,11 @@ jobs:
           - runner: ubuntu-24.04
             target_name: x86_64-unknown-linux-gnu
             deb_arch: amd64
+            rpm_arch: x86_64
           - runner: ubuntu-24.04-arm
             target_name: aarch64-unknown-linux-gnu
             deb_arch: arm64
+            rpm_arch: aarch64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -37,15 +39,22 @@ jobs:
         with:
           key: release-${{ matrix.target_name }}
 
-      - name: Build release binary & .deb package
+      - name: Install rpm packaging tool
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm
+
+      - name: Build release binary, .deb, .rpm, and tarball
         env:
           VERSION: ${{ github.ref_name }}
           ARCH: ${{ matrix.deb_arch }}
+          RPM_ARCH: ${{ matrix.rpm_arch }}
         run: |
           VER="${VERSION#v}"
-          VERSION="${VER}" ARCH="${ARCH}" bash deploy/build-deb.sh
+          cargo build --release --locked --bin ferrum-itsm
+          SKIP_BUILD=1 VERSION="${VER}" ARCH="${ARCH}" bash deploy/build-deb.sh
+          SKIP_BUILD=1 VERSION="${VER}" RPM_ARCH="${RPM_ARCH}" bash deploy/build-rpm.sh
           mkdir -p release-assets
           cp "dist/ferrum-itsm_${VER}_${ARCH}.deb" release-assets/
+          cp dist/*.rpm release-assets/
           tar -C target/release -czf "release-assets/ferrum-itsm-${VERSION}-${{ matrix.target_name }}.tar.gz" ferrum-itsm
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -68,6 +77,41 @@ jobs:
           pattern: release-*
           path: release-assets
           merge-multiple: true
+
+      - name: Generate CycloneDX SBOM & Build Provenance
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          python3 scripts/generate-sbom.py --output "release-assets/ferrum-itsm-${TAG}.cdx.json"
+          python3 - <<'PY'
+          import datetime as dt, hashlib, json, os, pathlib
+          assets_dir = pathlib.Path("release-assets")
+          subjects = []
+          for p in sorted(assets_dir.iterdir()):
+              if p.is_file() and p.name not in ("BUILD-PROVENANCE.json", "SHA256SUMS"):
+                  subjects.append({
+                      "name": p.name,
+                      "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+                  })
+          doc = {
+              "schema": "https://slsa.dev/provenance/v1",
+              "builder": "github-actions",
+              "repository": os.environ["REPO"],
+              "tag": os.environ["TAG"],
+              "commit_sha": os.environ["COMMIT_SHA"],
+              "workflow_ref": os.environ["WORKFLOW_REF"],
+              "run_id": os.environ["RUN_ID"],
+              "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "subjects": subjects,
+          }
+          (assets_dir / "BUILD-PROVENANCE.json").write_text(
+              json.dumps(doc, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
 
       - name: Generate SHA256SUMS
         working-directory: release-assets

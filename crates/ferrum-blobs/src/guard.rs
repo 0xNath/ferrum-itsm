@@ -132,12 +132,22 @@ impl SecretGuard {
         raw.sort_by_key(|f| (f.start, Reverse(f.end - f.start)));
 
         let mut findings: Vec<SecretFinding> = Vec::with_capacity(raw.len());
-        let mut cursor = 0usize;
         for f in raw {
-            if f.start >= cursor && f.end <= input.len() && f.start < f.end {
-                cursor = f.end;
-                findings.push(f);
+            if f.end > input.len() || f.start >= f.end {
+                continue;
             }
+            if let Some(last) = findings.last_mut()
+                && f.start < last.end
+            {
+                if f.end > last.end {
+                    last.end = f.end;
+                    if f.kind == SecretKind::PrivateKey {
+                        last.kind = SecretKind::PrivateKey;
+                    }
+                }
+                continue;
+            }
+            findings.push(f);
         }
 
         match self.policy {

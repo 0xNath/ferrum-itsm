@@ -1,15 +1,31 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use ferrum_core::ssrf::{is_disallowed_host, resolve_public_addrs};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 use url::Url;
 use uuid::Uuid;
+
+#[derive(Debug, Default, Clone, Copy)]
+struct PublicDnsResolver;
+
+impl Resolve for PublicDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs = resolve_public_addrs(&host).await?;
+            let iter: Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
 
 use crate::model::{CiItem, CiStatus, DriftKind, ReconciliationAction};
 
@@ -184,51 +200,12 @@ pub fn validate_dynatrace_url(raw: &str) -> Result<Url, DriftError> {
     let host = parsed
         .host_str()
         .ok_or_else(|| DriftError::InvalidUrl("missing host".into()))?;
-    let lower = host.to_ascii_lowercase();
-    if lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".internal")
-    {
+    if is_disallowed_host(host) {
         return Err(DriftError::SsrfBlocked(format!(
-            "local hostname '{host}' is blocked"
-        )));
-    }
-    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>()
-        && is_disallowed_ip(ip)
-    {
-        return Err(DriftError::SsrfBlocked(format!(
-            "non-public IP '{ip}' is blocked"
+            "non-public host '{host}' is blocked"
         )));
     }
     Ok(parsed)
-}
-
-fn is_disallowed_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_disallowed_v4(v4),
-        IpAddr::V6(v6) => is_disallowed_v6(v6),
-    }
-}
-
-fn is_disallowed_v4(ip: Ipv4Addr) -> bool {
-    ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (ip.octets()[0] == 100 && (ip.octets()[1] & 0b1100_0000) == 64)
-}
-
-fn is_disallowed_v6(ip: Ipv6Addr) -> bool {
-    let seg0 = ip.segments()[0];
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (seg0 & 0xfe00) == 0xfc00
-        || (seg0 & 0xffc0) == 0xfe80
-        || ip.to_ipv4_mapped().is_some_and(is_disallowed_v4)
 }
 
 /// Parses a Dynatrace Entities API v2 JSON response (`GET /api/v2/entities`) into
@@ -321,6 +298,7 @@ impl DynatraceClient {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(PublicDnsResolver))
             .build()
             .map_err(|e| DriftError::Http(e.to_string()))?;
         Ok(Self {
@@ -449,7 +427,10 @@ mod tests {
         assert!(validate_dynatrace_url("http://abc12345.live.dynatrace.com").is_err());
         assert!(validate_dynatrace_url("https://127.0.0.1/api").is_err());
         assert!(validate_dynatrace_url("https://10.0.0.5/api").is_err());
+        assert!(validate_dynatrace_url("https://0.1.2.3/api").is_err());
         assert!(validate_dynatrace_url("https://metadata.internal/api").is_err());
+        assert!(validate_dynatrace_url("https://metadata.google.internal./api").is_err());
+        assert!(validate_dynatrace_url("https://localhost./api").is_err());
         assert!(validate_dynatrace_url("https://abc12345.live.dynatrace.com").is_ok());
 
         let payload = json!({

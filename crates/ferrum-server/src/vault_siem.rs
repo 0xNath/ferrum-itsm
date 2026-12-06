@@ -9,7 +9,7 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use chrono::{DateTime, Duration, Utc};
-use ferrum_core::{Entity, ModuleId, Permission};
+use ferrum_core::{Entity, EntityPath, ModuleId, Permission};
 use ferrum_db::{EntityRepo, UserRepo};
 use ferrum_siem::{SiemError, SiemExportFormat, format_records};
 use ferrum_vault::{CreateSecretInput, VaultError, VaultSecretStatus};
@@ -297,14 +297,39 @@ struct VaultTemplate {
     flash_error: Option<String>,
 }
 
+fn has_any_vault_perm(ctx: &ferrum_core::AuthorizedContext) -> bool {
+    ctx.can_anywhere(Permission::VaultRead)
+        || ctx.can_anywhere(Permission::VaultWrite)
+        || ctx.can_anywhere(Permission::VaultApprove)
+}
+
+fn vault_error_status(err: &VaultError) -> StatusCode {
+    match err {
+        VaultError::Authz(_) | VaultError::SelfApprovalForbidden => StatusCode::FORBIDDEN,
+        VaultError::NotFound => StatusCode::NOT_FOUND,
+        VaultError::AlreadyBurned | VaultError::Expired => StatusCode::GONE,
+        VaultError::AwaitingSecondApprover | VaultError::AlreadyApproved => StatusCode::CONFLICT,
+        VaultError::Validation(_) | VaultError::NotBreakGlass => StatusCode::BAD_REQUEST,
+        VaultError::Crypto(_) | VaultError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
 async fn render_vault_page(
     state: &AppState,
     ctx: &ferrum_core::AuthorizedContext,
     revealed: Option<(String, String)>,
     flash_error: Option<String>,
+    status: StatusCode,
 ) -> Response {
     let secrets = state.vault.list_secrets(ctx).await.unwrap_or_default();
-    let entities = state.db.list_entities().await.unwrap_or_default();
+    let entities: Vec<Entity> = state
+        .db
+        .list_entities()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| ctx.can(Permission::VaultWrite, &e.path))
+        .collect();
     let users: HashMap<Uuid, String> = state
         .db
         .list_users()
@@ -318,8 +343,6 @@ async fn render_vault_page(
     let mut pending_count = 0usize;
     let mut burned_count = 0usize;
     let mut overdue_count = 0usize;
-    let can_approve_any = ctx.can_anywhere(Permission::VaultApprove);
-    let can_read_any = ctx.can_anywhere(Permission::VaultRead);
 
     let rows: Vec<VaultRowVm> = secrets
         .into_iter()
@@ -355,10 +378,15 @@ async fn render_vault_page(
             } else {
                 ("Ephemeral only".into(), "badge")
             };
-            let can_approve = can_approve_any
+            let secret_path = EntityPath::parse(&s.entity_path).ok();
+            let can_approve = secret_path
+                .as_ref()
+                .is_some_and(|p| ctx.can(Permission::VaultApprove, p))
                 && s.status == VaultSecretStatus::PendingApproval
                 && s.owner_id != ctx.user_id;
-            let can_reveal = can_read_any
+            let can_reveal = secret_path
+                .as_ref()
+                .is_some_and(|p| ctx.can(Permission::VaultRead, p))
                 && matches!(
                     s.status,
                     VaultSecretStatus::Active | VaultSecretStatus::RotationOverdue
@@ -407,7 +435,7 @@ async fn render_vault_page(
 
     match tpl.render() {
         Ok(html) => {
-            let mut resp = Html(html).into_response();
+            let mut resp = (status, Html(html)).into_response();
             resp.headers_mut()
                 .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
             resp
@@ -423,7 +451,10 @@ pub async fn vault_page(State(state): State<AppState>, headers: HeaderMap) -> Re
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
-    render_vault_page(&state, &ctx, None, None).await
+    if !has_any_vault_perm(&ctx) {
+        return (StatusCode::FORBIDDEN, "vault permission required").into_response();
+    }
+    render_vault_page(&state, &ctx, None, None, StatusCode::OK).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -450,6 +481,9 @@ pub async fn vault_create_form(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    if !has_any_vault_perm(&ctx) {
+        return (StatusCode::FORBIDDEN, "vault permission required").into_response();
+    }
     let ttl_secs = form.ttl_hours.unwrap_or(24).clamp(1, 720) * 3600;
     let rotation_due_at = form
         .rotation_days
@@ -467,7 +501,10 @@ pub async fn vault_create_form(
     };
     match state.vault.create_secret(&ctx, input).await {
         Ok(_) => Redirect::to("/vault").into_response(),
-        Err(err) => render_vault_page(&state, &ctx, None, Some(err.to_string())).await,
+        Err(err) => {
+            let status = vault_error_status(&err);
+            render_vault_page(&state, &ctx, None, Some(err.to_string()), status).await
+        }
     }
 }
 
@@ -482,9 +519,15 @@ pub async fn vault_approve_form(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    if !has_any_vault_perm(&ctx) {
+        return (StatusCode::FORBIDDEN, "vault permission required").into_response();
+    }
     match state.vault.approve_breakglass(&ctx, id).await {
         Ok(_) => Redirect::to("/vault").into_response(),
-        Err(err) => render_vault_page(&state, &ctx, None, Some(err.to_string())).await,
+        Err(err) => {
+            let status = vault_error_status(&err);
+            render_vault_page(&state, &ctx, None, Some(err.to_string()), status).await
+        }
     }
 }
 
@@ -499,6 +542,9 @@ pub async fn vault_reveal_form(
     let Some(ctx) = state.authenticate_headers(&headers).await else {
         return Redirect::to("/login").into_response();
     };
+    if !has_any_vault_perm(&ctx) {
+        return (StatusCode::FORBIDDEN, "vault permission required").into_response();
+    }
     match state.vault.reveal_and_burn(&ctx, id).await {
         Ok(revealed) => {
             render_vault_page(
@@ -509,10 +555,14 @@ pub async fn vault_reveal_form(
                     revealed.plaintext().to_string(),
                 )),
                 None,
+                StatusCode::OK,
             )
             .await
         }
-        Err(err) => render_vault_page(&state, &ctx, None, Some(err.to_string())).await,
+        Err(err) => {
+            let status = vault_error_status(&err);
+            render_vault_page(&state, &ctx, None, Some(err.to_string()), status).await
+        }
     }
 }
 
@@ -636,7 +686,7 @@ pub async fn siem_page(
         bus_backend: state.bus.backend_name().to_string(),
         can_manage: ctx.can_anywhere(Permission::SiemManage),
         records,
-        preview_format: query.preview,
+        preview_format: fmt.as_str().to_string(),
         preview_body,
     };
 
@@ -667,17 +717,22 @@ pub async fn siem_legal_hold_form(
         return Redirect::to("/login").into_response();
     };
     if form.action == "release" {
-        let _ = state.siem.remove_legal_hold(&ctx, form.audit_seq).await;
+        if let Err(err) = state.siem.remove_legal_hold(&ctx, form.audit_seq).await {
+            return siem_err_response(err);
+        }
     } else {
         let reason = if form.reason.trim().is_empty() {
             "Compliance investigation hold"
         } else {
             form.reason.trim()
         };
-        let _ = state
+        if let Err(err) = state
             .siem
             .place_legal_hold(&ctx, form.audit_seq, reason)
-            .await;
+            .await
+        {
+            return siem_err_response(err);
+        }
     }
     Redirect::to("/admin/siem").into_response()
 }

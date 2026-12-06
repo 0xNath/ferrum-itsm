@@ -18,7 +18,7 @@ use ferrum_tickets::{CreateTicketInput, Impact, TicketKind, Urgency};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::state::AppState;
+use crate::state::{AppState, is_technician};
 
 /// `POST /api/v1/mail/ingest` — HMAC-SHA256 authenticated inbound RFC 5322 mail ingestion.
 pub async fn api_mail_ingest(
@@ -146,7 +146,58 @@ pub async fn api_mail_ingest(
         }
     };
 
-    // Scan incoming subject and body with SecretGuard before storing anything.
+    // Resolve existing sender and enforce account status + thread-reply authorization
+    // BEFORE running SecretGuard or provisioning a new user (prevents disabled-account
+    // access, cross-tenant [#number] thread injection, and 422 policy/existence oracles).
+    let existing_sender = match state.db.get_user_by_email(&parsed.from_address).await {
+        Ok(u) => u,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    if let Some(ref u) = existing_sender
+        && !u.active
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "sender account is disabled" })),
+        )
+            .into_response();
+    }
+    if let Some(ref existing) = matched_ticket {
+        let Some(ref u) = existing_sender else {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "sender is not authorized to reply to this ticket" })),
+            )
+                .into_response();
+        };
+        let is_participant = existing.requester_id == u.id || existing.assignee_id == Some(u.id);
+        let has_entity_write = if is_participant {
+            true
+        } else {
+            let assignments = state
+                .db
+                .list_role_assignments(u.id)
+                .await
+                .unwrap_or_default();
+            let real_ctx = AuthorizedContext::new(u.id, &u.username, &u.display_name, assignments);
+            is_technician(&real_ctx) && real_ctx.can(Permission::TicketWrite, &target_entity.path)
+        };
+        if !has_entity_write {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "sender is not authorized to reply to this ticket" })),
+            )
+                .into_response();
+        }
+    }
+
+    // Scan incoming subject and body with SecretGuard before provisioning or storing anything.
     let (clean_subject, subj_redacted) =
         match state.scan_text(target_entity.path.as_str(), &parsed.subject) {
             Ok(res) => res,
@@ -170,10 +221,10 @@ pub async fn api_mail_ingest(
             }
         };
 
-    // Resolve or provision the sender account.
-    let sender_user = match state.db.get_user_by_email(&parsed.from_address).await {
-        Ok(Some(u)) => u,
-        Ok(None) => {
+    // Provision a new sender account only for brand-new tickets after SecretGuard passes.
+    let sender_user = match existing_sender {
+        Some(u) => u,
+        None => {
             let username = format!(
                 "mail-{}",
                 Uuid::new_v4()
@@ -203,13 +254,6 @@ pub async fn api_mail_ingest(
                     .into_response();
             }
             new_user
-        }
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response();
         }
     };
 

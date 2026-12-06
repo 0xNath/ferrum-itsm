@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cargo fmt --all --check
+make csp-check
+make js-check
+make pkg-check

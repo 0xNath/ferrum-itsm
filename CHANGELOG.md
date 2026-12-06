@@ -3,6 +3,40 @@
 All notable changes to Ferrum ITSM will be documented in this file.
 Versioning follows Semantic Versioning (`0.x.y` during initial development; `1.0.0` reserved for production GA).
 
+## [Unreleased]
+
+### Added
+- **Clean Production Bootstrap CLI (`bootstrap-admin`)**: Idempotent subcommand (`ferrum-itsm bootstrap-admin --username ... --email ...`) that initializes `/root/`, base roles, and an initial administrator account without seeding demo data, enforcing strong passwords (>= 12 characters).
+- **Production Config Pre-Flight Gate (`--check --strict`)**: Added `AppConfig::security_warnings()` detecting placeholder secrets, non-loopback `cookie_secure = false`, `allow_private_webhooks_dev = true`, and HA `event_bus.tls_required = false`; logged at startup via `tracing::warn!` and enforced fail-closed with `--check --strict`.
+- **SRE Prometheus Auth & Error Counters**: Exposed `ferrum_auth_login_success_total`, `ferrum_auth_login_failures_total`, `ferrum_auth_rate_limited_total`, and `ferrum_http_responses_5xx_total` on `/metrics`.
+- **Live Real-Time Hybrid UX & Power-User Shortcuts**:
+  - Debounced WebSocket auto-refresh on `/tickets` updating `#ticket-rows` and `#matching-tickets-count`, plus a toolbar `Reset` button.
+  - DOM-only accessible toast notifications (`#toast-region`), multi-viewer collision warning banner (`#collision-banner`), and live timeline reload banner (`#timeline-refresh-banner`) on `/tickets/{id}`.
+  - Native `<dialog>` keyboard shortcuts help (`?`), role-aware `g <key>` chord navigation, POST double-submit guard with `pageshow` bfcache reset, `.code-preview` copy-to-clipboard buttons, and an audit-grade `@media print` stylesheet.
+- **Branded Strict-CSP 404 Fallback**: Serves a strict-CSP HTML `.error-card` for browser routes and `{"error":"not_found"}` JSON for `/api/*` or `Accept: application/json`.
+- **Multi-Distro Packaging & Deployment**:
+  - Fedora / RHEL / Rocky / AlmaLinux / openSUSE `.rpm` builder (`deploy/build-rpm.sh` and `deploy/packaging/rpm/ferrum-itsm.spec`).
+  - Arch Linux `PKGBUILD` (`deploy/packaging/arch/PKGBUILD`) and Alpine Linux `APKBUILD` + OpenRC init script (`deploy/packaging/alpine/`).
+  - Hardened rootless `deploy/compose.yml` pairing PostgreSQL 16 with the distroless non-root `Containerfile` image.
+- **Developer Tooling & Repository Hygiene**: Added `Makefile` (`make check`, `fmt`, `lint`, `test`, `csp-check`, `pkg-check`, `pkg-deb`, `pkg-rpm`, `container`), `CONTRIBUTING.md`, `deny.toml`, `rustfmt.toml`, `.editorconfig`, `.github/dependabot.yml`, GitHub PR/issue templates, and automated SQLite/PostgreSQL migration parity tests.
+
+### Changed
+- **UX/UI & Accessibility Polish (Strict CSP)**: Added light/dark theme toggle with accessible dark-mode tokens, responsive navigation and overflow-safe `.table-wrap` tables, fixed `<select id="status">` pre-selection on `/tickets/{id}`, structured `.ticket-meta-bar` semantic badges, normalized portal empty states, disabled/`aria-busy` button states, and heading/label accessibility fixes — keeping zero inline JS/CSS and zero `innerHTML`.
+- **Multi-Tab WebSocket Presence & Keepalive**: Switched `/ws` presence to ref-counted per-`(room, username)` tracking, added 30s `Ping` keepalive with `RecvError::Lagged` resilience, and guarded active connection metrics with an RAII drop guard.
+- **Debian Packaging (`deploy/build-deb.sh`)**: Added `systemd` maintainer scripts (`postinst`, `prerm`, `postrm`), `/etc/ferrum-itsm/config.toml` `conffiles` preservation, and `--root-owner-group` packaging.
+- **Documentation**: Streamlined `README.md` (including `--check --strict` pre-flight validation) and updated `docs/SECURITY.md` with full defense-in-depth coverage.
+
+### Security
+- **Defense-in-Depth HTTP Headers & Body Limit**: Added `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, conditional `Strict-Transport-Security` (when `server.cookie_secure = true`), default `Cache-Control: no-store`, validated/generated `X-Request-Id`, and router-level `DefaultBodyLimit` (`storage.max_upload_bytes + 1 MiB`).
+- **CSRF & WebSocket CSWSH Protection**: Added Fetch Metadata (`Sec-Fetch-Site: cross-site`) + `Origin` vs `Host` CSRF middleware on state-changing HTTP routes (exempting HMAC-signed `/api/v1/{mail,cmdb}/ingest`), plus WebSocket `Origin` validation, room sanitization, and room-scoped presence isolation.
+- **Login Brute-Force Rate Limiter & Timing-Oracle Shield**: Added bounded sliding-window rate limiting (10 failures / 300s per username, 4096-key cap, returning `429` + `Retry-After`) on `/login` and `/api/v1/auth/login`, plus dummy-hash Argon2id verification on missing/inactive accounts to prevent username enumeration.
+- **Attachment Download XSS Neutralization**: Forced active/scriptable MIME types (`text/html`, `image/svg+xml`, JavaScript, XML) to `application/octet-stream`, sanitized download filenames to printable ASCII, added `X-Download-Options: noopen`, and enabled post-RBAC private `ETag` / `304` caching.
+
+### Performance
+- **Dual-DB Performance Indexes (`0009_perf_indexes.sql`)**: Added 13 mirrored indexes across SQLite and PostgreSQL covering hot ticket, followup timeline, audit target/chronology, case-insensitive user email, attachment, CMDB, KB, and vault queries, verified with `EXPLAIN QUERY PLAN`.
+- **SQLite & PostgreSQL Pool Robustness**: Tuned file-backed SQLite (`WAL`, `busy_timeout=5s`, `synchronous=NORMAL`, 32 MiB `cache_size`, `temp_store=MEMORY`, `BEGIN IMMEDIATE` on read-modify-write transactions, pool `acquire_timeout=10s` / `idle_timeout=300s`) and PostgreSQL (`acquire_timeout=10s`, `idle_timeout=300s`, `max_lifetime=1800s`, `test_before_acquire=true`).
+- **Non-Blocking Argon2id & Static Asset ETag Caching**: Moved Argon2id verification onto `tokio::task::spawn_blocking` to keep async workers responsive under login bursts, and added `LazyLock` SHA-256 `ETag` + `304 Not Modified` + `Cache-Control: public, max-age=3600` caching for embedded static assets.
+
 ## [0.6.0] - 2026-12-04
 
 Implements the Ops, Compliance & Multi-Node HA milestone from [docs/ROADMAP.md](docs/ROADMAP.md).

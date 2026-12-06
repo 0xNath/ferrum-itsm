@@ -1,0 +1,29 @@
+name: Bug Report
+description: Report a reproducible bug or regression in Ferrum ITSM
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Start ferrum-itsm with ...
+        2. Navigate to ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Version, OS/distro, database backend (SQLite or PostgreSQL), deployment method.
+      placeholder: "v0.6.0, Debian 12, PostgreSQL 16, .deb"
+    validations:
+      required: true

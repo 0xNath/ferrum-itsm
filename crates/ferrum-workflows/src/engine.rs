@@ -502,6 +502,13 @@ where
             .await?
             .ok_or_else(|| WorkflowError::NotFound(format!("workflow {definition_id}")))?;
         let def = record_to_def(def_rec)?;
+        if !def.entity_path.is_ancestor_of(&entity.path) {
+            return Err(AuthzError::Forbidden {
+                permission: Permission::WorkflowRead,
+                entity_path: def.entity_path.as_str().to_string(),
+            }
+            .into());
+        }
         validate_dag(&def)?;
 
         // Enrich context with live freeze-window status if not explicitly provided.
@@ -1692,5 +1699,166 @@ mod tests {
         ferrum_core::HashChain::verify(&audit).unwrap();
         assert!(audit.iter().any(|e| e.action == "workflow.started"));
         assert!(audit.iter().any(|e| e.action == "workflow.approved"));
+    }
+
+    #[tokio::test]
+    async fn start_instance_blocks_cross_entity_workflow_definition() {
+        let db = Arc::new(Database::connect("sqlite::memory:", 1).await.unwrap());
+        let bus = Arc::new(InMemoryBus::new(32));
+        let svc = WorkflowService::new(db.clone(), bus);
+        let now = Utc::now();
+
+        let root = Entity {
+            id: Uuid::new_v4(),
+            parent_id: None,
+            slug: "root".into(),
+            name: "Root".into(),
+            path: EntityPath::root(),
+            created_at: now,
+        };
+        let fr = Entity {
+            id: Uuid::new_v4(),
+            parent_id: Some(root.id),
+            slug: "fr".into(),
+            name: "France".into(),
+            path: root.path.child_path("fr").unwrap(),
+            created_at: now,
+        };
+        let de = Entity {
+            id: Uuid::new_v4(),
+            parent_id: Some(root.id),
+            slug: "de".into(),
+            name: "Germany".into(),
+            path: root.path.child_path("de").unwrap(),
+            created_at: now,
+        };
+        for e in [&root, &fr, &de] {
+            db.create_entity(e).await.unwrap();
+        }
+
+        let fr_admin = UserRecord {
+            id: Uuid::new_v4(),
+            username: "fr-admin".into(),
+            display_name: "FR Admin".into(),
+            email: "fr-admin@test.local".into(),
+            password_hash: "x".into(),
+            active: true,
+            created_at: now,
+        };
+        let de_tech = UserRecord {
+            id: Uuid::new_v4(),
+            username: "de-tech".into(),
+            display_name: "DE Tech".into(),
+            email: "de-tech@test.local".into(),
+            password_hash: "x".into(),
+            active: true,
+            created_at: now,
+        };
+        db.create_user(&fr_admin).await.unwrap();
+        db.create_user(&de_tech).await.unwrap();
+
+        let fr_ctx = AuthorizedContext::new(
+            fr_admin.id,
+            "fr-admin",
+            "FR Admin",
+            vec![RoleAssignment {
+                user_id: fr_admin.id,
+                entity_id: fr.id,
+                entity_path: fr.path.clone(),
+                recursive: true,
+                role_id: Uuid::new_v4(),
+                permissions: BTreeSet::from([
+                    Permission::WorkflowManage,
+                    Permission::WorkflowRead,
+                    Permission::TicketWrite,
+                ]),
+            }],
+        );
+        let de_ctx = AuthorizedContext::new(
+            de_tech.id,
+            "de-tech",
+            "DE Tech",
+            vec![RoleAssignment {
+                user_id: de_tech.id,
+                entity_id: de.id,
+                entity_path: de.path.clone(),
+                recursive: true,
+                role_id: Uuid::new_v4(),
+                permissions: BTreeSet::from([
+                    Permission::WorkflowManage,
+                    Permission::WorkflowRead,
+                    Permission::TicketWrite,
+                ]),
+            }],
+        );
+
+        let fr_wf = svc
+            .create_workflow(
+                &fr_ctx,
+                CreateWorkflowInput {
+                    slug: "fr-confidential-approval".into(),
+                    name: "FR Confidential Approval".into(),
+                    entity_id: fr.id,
+                    target_kind: TargetKind::Ticket,
+                    nodes: vec![
+                        WorkflowNode {
+                            id: "start".into(),
+                            label: "Start".into(),
+                            kind: NodeKind::Start,
+                            x: 0,
+                            y: 0,
+                        },
+                        WorkflowNode {
+                            id: "end".into(),
+                            label: "Done".into(),
+                            kind: NodeKind::End {
+                                outcome: EndOutcome::Approved,
+                            },
+                            x: 100,
+                            y: 0,
+                        },
+                    ],
+                    edges: vec![WorkflowEdge {
+                        id: "e1".into(),
+                        from: "start".into(),
+                        to: "end".into(),
+                        condition_branch: None,
+                        label: None,
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+
+        // Cross-entity DE tech MUST NOT start an FR-scoped workflow using DE's entity_id.
+        let err = svc
+            .start_instance(&de_ctx, fr_wf.id, de.id, "Ticket", "t-1", json!({}))
+            .await;
+        assert!(
+            matches!(err, Err(WorkflowError::Authz(_))),
+            "expected Authz error when starting foreign entity workflow, got: {err:?}"
+        );
+
+        // Built-in /root/ template MUST still work for child entity /root/de/.
+        let tpls = svc
+            .seed_builtin_templates(root.id, root.path.clone())
+            .await
+            .unwrap();
+        let root_tpl = tpls
+            .iter()
+            .find(|t| t.slug == "it_purchase_tiered")
+            .unwrap();
+        assert!(
+            svc.start_instance(
+                &de_ctx,
+                root_tpl.id,
+                de.id,
+                "Form",
+                "f-1",
+                json!({ "form": { "amount": 500.0 } }),
+            )
+            .await
+            .is_ok()
+        );
     }
 }
