@@ -5,14 +5,19 @@ Versioning follows Semantic Versioning (`0.x.y` during initial development; `1.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-06
+
 ### Added
-- **Clean Production Bootstrap CLI (`bootstrap-admin`)**: Idempotent subcommand (`ferrum-itsm bootstrap-admin --username ... --email ...`) that initializes `/root/`, base roles, and an initial administrator account without seeding demo data, enforcing strong passwords (>= 12 characters).
-- **Production Config Pre-Flight Gate (`--check --strict`)**: Added `AppConfig::security_warnings()` detecting placeholder secrets, non-loopback `cookie_secure = false`, `allow_private_webhooks_dev = true`, and HA `event_bus.tls_required = false`; logged at startup via `tracing::warn!` and enforced fail-closed with `--check --strict`.
-- **SRE Prometheus Auth & Error Counters**: Exposed `ferrum_auth_login_success_total`, `ferrum_auth_login_failures_total`, `ferrum_auth_rate_limited_total`, and `ferrum_http_responses_5xx_total` on `/metrics`.
+- **Clean Production Bootstrap & Backup CLI (`bootstrap-admin`, `backup`, `verify-backup`)**:
+  - Idempotent `bootstrap-admin` initializing `/root/`, base roles, and an initial administrator account without seeding demo data, enforcing strong passwords (`>= 12` characters).
+  - Offline SQLite+attachment backup/restore verification (`verify-backup`) with symlink-safe archive handling and SHA-256 manifest validation.
+- **Production Config Pre-Flight & Observability**:
+  - `AppConfig::security_warnings()` detecting placeholder secrets, non-loopback `cookie_secure = false`, `allow_private_webhooks_dev = true`, and HA `event_bus.tls_required = false`; logged on startup and enforced fail-closed with `--check --strict`.
+  - Structured JSON logging (`--log-format json`), BREACH-safe response compression, graceful WebSocket drain on shutdown, HTTP request latency histograms (`ferrum_http_request_duration_seconds`), and auth/5xx counters (`ferrum_auth_login_success_total`, `ferrum_auth_login_failures_total`, `ferrum_auth_rate_limited_total`, `ferrum_http_responses_5xx_total`).
 - **Live Real-Time Hybrid UX & Power-User Shortcuts**:
-  - Debounced WebSocket auto-refresh on `/tickets` updating `#ticket-rows` and `#matching-tickets-count`, plus a toolbar `Reset` button.
+  - Debounced WebSocket auto-refresh on `/tickets` updating `#ticket-rows` and `#matching-tickets-count`, `AbortController`-canceled live search requests with automatic session-expiry recovery, and a toolbar `Reset` button.
   - DOM-only accessible toast notifications (`#toast-region`), multi-viewer collision warning banner (`#collision-banner`), and live timeline reload banner (`#timeline-refresh-banner`) on `/tickets/{id}`.
-  - Native `<dialog>` keyboard shortcuts help (`?`), role-aware `g <key>` chord navigation, POST double-submit guard with `pageshow` bfcache reset, `.code-preview` copy-to-clipboard buttons, and an audit-grade `@media print` stylesheet.
+  - Native `<dialog>` keyboard shortcuts help (`?`), role-aware `g <key>` chord navigation, POST double-submit guard with `pageshow` bfcache reset, CSP-safe confirmation forms, `.code-preview` copy-to-clipboard buttons, and an audit-grade `@media print` stylesheet (concealing revealed vault secrets).
 - **Branded Strict-CSP 404 Fallback**: Serves a strict-CSP HTML `.error-card` for browser routes and `{"error":"not_found"}` JSON for `/api/*` or `Accept: application/json`.
 - **Multi-Distro Packaging & Deployment**:
   - Fedora / RHEL / Rocky / AlmaLinux / openSUSE `.rpm` builder (`deploy/build-rpm.sh` and `deploy/packaging/rpm/ferrum-itsm.spec`).
@@ -22,14 +27,21 @@ Versioning follows Semantic Versioning (`0.x.y` during initial development; `1.0
 
 ### Changed
 - **UX/UI & Accessibility Polish (Strict CSP)**: Added light/dark theme toggle with accessible dark-mode tokens, responsive navigation and overflow-safe `.table-wrap` tables, fixed `<select id="status">` pre-selection on `/tickets/{id}`, structured `.ticket-meta-bar` semantic badges, normalized portal empty states, disabled/`aria-busy` button states, and heading/label accessibility fixes — keeping zero inline JS/CSS and zero `innerHTML`.
-- **Multi-Tab WebSocket Presence & Keepalive**: Switched `/ws` presence to ref-counted per-`(room, username)` tracking, added 30s `Ping` keepalive with `RecvError::Lagged` resilience, and guarded active connection metrics with an RAII drop guard.
+- **Multi-Tab WebSocket Presence & Keepalive**: Switched `/ws` presence to ref-counted per-`(room, username)` tracking, added 30s `Ping` keepalive with `RecvError::Lagged` resilience, HA event-bus chaos/reconnect tests, and RAII active connection gauges.
 - **Debian Packaging (`deploy/build-deb.sh`)**: Added `systemd` maintainer scripts (`postinst`, `prerm`, `postrm`), `/etc/ferrum-itsm/config.toml` `conffiles` preservation, and `--root-owner-group` packaging.
+- **Dependencies & CI**: Upgraded `tokio-tungstenite` (`0.29`), `tower-http` (`0.7`), `base64` (`0.23`), and pinned GitHub Actions (`upload-artifact` v7.0.2, `download-artifact` v8.0.2, `cache` v6.1.0); tuned `deny.toml` (`0BSD` license, `allow-wildcard-paths`, and documented upstream advisories).
 - **Documentation**: Streamlined `README.md` (including `--check --strict` pre-flight validation) and updated `docs/SECURITY.md` with full defense-in-depth coverage.
 
 ### Security
-- **Defense-in-Depth HTTP Headers & Body Limit**: Added `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, conditional `Strict-Transport-Security` (when `server.cookie_secure = true`), default `Cache-Control: no-store`, validated/generated `X-Request-Id`, and router-level `DefaultBodyLimit` (`storage.max_upload_bytes + 1 MiB`).
+- **Defense-in-Depth HTTP Headers, Bounds & Input Hardening**:
+  - Added `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, conditional `Strict-Transport-Security` (`server.cookie_secure = true`), default `Cache-Control: no-store`, validated/generated `X-Request-Id`, and router-level `DefaultBodyLimit` (`storage.max_upload_bytes + 1 MiB`).
+  - Strict ticket/followup input bounds (`MAX_TICKET_TITLE_CHARS`, `MAX_TICKET_DESCRIPTION_BYTES`, `MAX_FOLLOWUP_BODY_BYTES`), strict CMDB `status`/`criticality` validation, and bounded webhook concurrency semaphore.
+- **KB, Vault, Mail, Blob & OIDC Hardening**:
+  - Required `Permission::KbReadInternal` for creating/updating `Internal` KB articles and filtered former-`Internal` revisions in `list_revisions`.
+  - Bounded ephemeral vault plaintext (`MAX_SECRET_PLAINTEXT_BYTES`), zero-copy `Zeroizing` reveal/burn handling, and explicit `require_second_approver` boolean form parsing.
+  - Enforced OIDC `PublicDnsResolver` SSRF protection + discovery issuer validation, `S3BlobStore` redirect blocking + SHA-256 download integrity checks, and SMTP/IMAP I/O timeouts + CRLF header injection guards.
 - **CSRF & WebSocket CSWSH Protection**: Added Fetch Metadata (`Sec-Fetch-Site: cross-site`) + `Origin` vs `Host` CSRF middleware on state-changing HTTP routes (exempting HMAC-signed `/api/v1/{mail,cmdb}/ingest`), plus WebSocket `Origin` validation, room sanitization, and room-scoped presence isolation.
-- **Login Brute-Force Rate Limiter & Timing-Oracle Shield**: Added bounded sliding-window rate limiting (10 failures / 300s per username, 4096-key cap, returning `429` + `Retry-After`) on `/login` and `/api/v1/auth/login`, plus dummy-hash Argon2id verification on missing/inactive accounts to prevent username enumeration.
+- **Login Brute-Force & IP Spray Rate Limiters + Timing-Oracle Shield**: Added bounded per-username and per-IP sliding-window rate limiters (`429` + `Retry-After`) on `/login` and `/api/v1/auth/login`, plus dummy-hash Argon2id verification on missing/inactive accounts.
 - **Attachment Download XSS Neutralization**: Forced active/scriptable MIME types (`text/html`, `image/svg+xml`, JavaScript, XML) to `application/octet-stream`, sanitized download filenames to printable ASCII, added `X-Download-Options: noopen`, and enabled post-RBAC private `ETag` / `304` caching.
 
 ### Performance

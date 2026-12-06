@@ -60,5 +60,8 @@ fi
 %config(noreplace) %attr(0640,root,root) %{_sysconfdir}/ferrum-itsm/config.toml
 
 %changelog
+* Sun Dec 06 2026 Ferrum ITSM Maintainers <maintainers@ferrum-itsm.local> - 0.7.0-1
+- Release 0.7.0: security hardening, dual-DB performance indexes, live hybrid UX, backup verification, and dependency updates.
+
 * Sat Dec 05 2026 Ferrum ITSM Maintainers <maintainers@ferrum-itsm.local> - 0.6.0-1
 - Initial RPM package for Fedora, RHEL, Rocky, AlmaLinux, and openSUSE.
